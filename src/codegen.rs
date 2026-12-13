@@ -1,0 +1,117 @@
+use std::fs;
+use std::process::Command;
+
+use cranelift_codegen::ir::{types, AbiParam, InstBuilder, Value};
+use cranelift_codegen::settings::{self, Configurable};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_module::{DataDescription, FuncId, Linkage, Module};
+use cranelift_object::{ObjectBuilder, ObjectModule};
+
+use crate::ast::{Expr, Stmt};
+
+pub fn compile_to_binary(stmts: &[Stmt], output_path: &str) {
+    let mut codegen = Codegen::new();
+    codegen.compile_main(stmts);
+    codegen.emit_and_link(output_path);
+}
+
+struct Codegen {
+    module: ObjectModule,
+    puts_id: FuncId,
+}
+
+impl Codegen {
+    fn new() -> Self {
+        let mut flags = settings::builder();
+        flags.set("use_colocated_libcalls", "false").unwrap();
+        flags.set("is_pic", "true").unwrap();
+
+        let isa = cranelift_native::builder()
+            .unwrap()
+            .finish(settings::Flags::new(flags))
+            .unwrap();
+        let obj_builder =
+            ObjectBuilder::new(isa, "app", cranelift_module::default_libcall_names()).unwrap();
+        let mut module = ObjectModule::new(obj_builder);
+
+        let mut puts_sig = module.make_signature();
+        puts_sig.params.push(AbiParam::new(types::I64));
+        puts_sig.returns.push(AbiParam::new(types::I32));
+        let puts_id = module
+            .declare_function("puts", Linkage::Import, &puts_sig)
+            .unwrap();
+
+        Self { module, puts_id }
+    }
+
+    fn compile_main(&mut self, stmts: &[Stmt]) {
+        let mut main_sig = self.module.make_signature();
+        main_sig.returns.push(AbiParam::new(types::I32));
+        let main_id = self
+            .module
+            .declare_function("main", Linkage::Export, &main_sig)
+            .unwrap();
+
+        let mut ctx = self.module.make_context();
+        ctx.func.signature = main_sig;
+        let mut builder_ctx = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
+
+        let block = builder.create_block();
+        builder.switch_to_block(block);
+        builder.seal_block(block);
+
+        for stmt in stmts {
+            self.compile_stmt(&mut builder, stmt);
+        }
+
+        let zero = builder.ins().iconst(types::I32, 0);
+        builder.ins().return_(&[zero]);
+
+        builder.finalize(self.module.target_config());
+        self.module.define_function(main_id, &mut ctx).unwrap();
+    }
+
+    fn compile_stmt(&mut self, builder: &mut FunctionBuilder, stmt: &Stmt) {
+        match stmt {
+            Stmt::Expr(expr) => {
+                self.compile_expr(builder, expr);
+            }
+        }
+    }
+
+    fn compile_expr(&mut self, builder: &mut FunctionBuilder, expr: &Expr) -> Value {
+        match expr {
+            Expr::Str(text) => {
+                let mut data_desc = DataDescription::new();
+                let c_string = format!("{text}\0");
+                data_desc.define(c_string.into_bytes().into_boxed_slice());
+
+                let data_id = self.module.declare_anonymous_data(false, false).unwrap();
+                self.module.define_data(data_id, &data_desc).unwrap();
+
+                let local_data = self.module.declare_data_in_func(data_id, builder.func);
+                builder.ins().symbol_value(types::I64, local_data)
+            }
+            Expr::ConsoleLog(arg) => {
+                let ptr = self.compile_expr(builder, arg);
+                let puts_callee = self.module.declare_func_in_func(self.puts_id, builder.func);
+                builder.ins().call(puts_callee, &[ptr]);
+
+                // Every expression evaluates to a 64-bit value slot
+                builder.ins().iconst(types::I64, 0)
+            }
+        }
+    }
+
+    fn emit_and_link(self, output_path: &str) {
+        let obj_bytes = self.module.finish().emit().unwrap();
+        fs::write("output.o", obj_bytes).unwrap();
+
+        let status = Command::new("cc")
+            .args(["output.o", "-o", output_path])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+}
