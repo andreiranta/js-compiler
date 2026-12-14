@@ -1,5 +1,5 @@
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{BindingPattern, Expression, Statement, VariableDeclarator};
+use oxc_ast::ast::{BindingPattern, Expression, Statement, UnaryOperator, VariableDeclarator};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
@@ -45,6 +45,15 @@ fn deal_with_vars(decl: &VariableDeclarator<'_>) -> crate::parser::Stmt {
 
 fn deal_with_expr(expr: &Expression) -> Expr {
     match expr {
+        Expression::NumericLiteral(lit) => Expr::Int(lit.value as i32),
+        Expression::UnaryExpression(unary) => {
+            if unary.operator == UnaryOperator::UnaryNegation {
+                if let Expression::NumericLiteral(lit) = &unary.argument {
+                    return Expr::Int(-(lit.value as i32));
+                }
+            }
+            panic!("Unsupported unary expression: {:?}", unary);
+        }
         Expression::StringLiteral(lit) => {
             let text = lit.value.as_str().unwrap().to_string();
             Expr::Str(text)

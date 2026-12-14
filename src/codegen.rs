@@ -5,7 +5,7 @@ use std::process::Command;
 use cranelift_codegen::ir::{types, AbiParam, InstBuilder, Value};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-use cranelift_module::{DataDescription, FuncId, Linkage, Module};
+use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
 use crate::ast::{Expr, Stmt};
@@ -19,6 +19,8 @@ pub fn compile_to_binary(stmts: &[Stmt], output_path: &str) {
 struct Codegen {
     module: ObjectModule,
     puts_id: FuncId,
+    printf_id: FuncId,
+    int_fmt_id: DataId,
     vars: HashMap<String, Variable>
 }
 
@@ -43,7 +45,26 @@ impl Codegen {
             .declare_function("puts", Linkage::Import, &puts_sig)
             .unwrap();
 
-        Self { module, puts_id, vars: HashMap::new() }
+        let mut printf_sig = module.make_signature();
+        printf_sig.params.push(AbiParam::new(types::I64));
+        printf_sig.params.push(AbiParam::new(types::I32));
+        printf_sig.returns.push(AbiParam::new(types::I32));
+        let printf_id = module
+            .declare_function("printf", Linkage::Import, &printf_sig)
+            .unwrap();
+
+        let mut fmt_desc = DataDescription::new();
+        fmt_desc.define(b"%d\n\0".to_vec().into_boxed_slice());
+        let int_fmt_id = module.declare_anonymous_data(false, false).unwrap();
+        module.define_data(int_fmt_id, &fmt_desc).unwrap();
+
+        Self {
+            module,
+            puts_id,
+            printf_id,
+            int_fmt_id,
+            vars: HashMap::new(),
+        }
     }
 
     fn compile_main(&mut self, stmts: &[Stmt]) {
@@ -90,6 +111,12 @@ impl Codegen {
 
     fn compile_expr(&mut self, builder: &mut FunctionBuilder, expr: &Expr) -> Value {
         match expr {
+            Expr::Int(n) => {
+                let raw = builder.ins().iconst(types::I32, *n as i64);
+                let extended = builder.ins().sextend(types::I64, raw);
+                let shifted = builder.ins().ishl_imm_s(extended, 1);
+                builder.ins().bor_imm_s(shifted, 1)
+            }
             Expr::Str(text) => {
                 let mut data_desc = DataDescription::new();
                 let c_string = format!("{text}\0");
@@ -109,11 +136,41 @@ impl Codegen {
                 builder.use_var(var)
             }
             Expr::ConsoleLog(arg) => {
-                let ptr = self.compile_expr(builder, arg);
-                let puts_callee = self.module.declare_func_in_func(self.puts_id, builder.func);
-                builder.ins().call(puts_callee, &[ptr]);
+                let val = self.compile_expr(builder, arg);
 
-                // Every expression evaluates to a 64-bit value slot
+                let tag = builder.ins().band_imm_s(val, 1);
+
+                let int_block = builder.create_block();
+                let str_block = builder.create_block();
+                let merge_block = builder.create_block();
+
+                builder.ins().brif(tag, int_block, &[], str_block, &[]);
+
+                // Bit 0 == 1 -> untag (val >> 1) and call printf("%d\n", num)
+                builder.switch_to_block(int_block);
+                builder.seal_block(int_block);
+                let shifted = builder.ins().sshr_imm_s(val, 1);
+                let num = builder.ins().ireduce(types::I32, shifted);
+                let fmt_data = self
+                    .module
+                    .declare_data_in_func(self.int_fmt_id, builder.func);
+                let fmt_ptr = builder.ins().symbol_value(types::I64, fmt_data);
+                let printf_callee = self
+                    .module
+                    .declare_func_in_func(self.printf_id, builder.func);
+                builder.ins().call(printf_callee, &[fmt_ptr, num]);
+                builder.ins().jump(merge_block, &[]);
+
+                // Bit 0 == 0 -> call puts(val)
+                builder.switch_to_block(str_block);
+                builder.seal_block(str_block);
+                let puts_callee = self.module.declare_func_in_func(self.puts_id, builder.func);
+                builder.ins().call(puts_callee, &[val]);
+                builder.ins().jump(merge_block, &[]);
+
+                builder.switch_to_block(merge_block);
+                builder.seal_block(merge_block);
+
                 builder.ins().iconst(types::I64, 0)
             }
         }
