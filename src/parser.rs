@@ -1,5 +1,5 @@
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Expression, Statement};
+use oxc_ast::ast::{BindingPattern, Expression, Statement, VariableDeclarator};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
@@ -13,24 +13,43 @@ pub fn parse(source: &str) -> Vec<Stmt> {
         panic!("Syntax errors: {:?}", parsed.diagnostics);
     }
 
-    parsed.program.body.iter().map(deal_width_stmt).collect()
+    parsed.program.body.iter().map(deal_with_stmt).collect()
 }
 
-fn deal_width_stmt(stmt: &Statement) -> Stmt {
+fn deal_with_stmt(stmt: &Statement) -> Stmt {
     match stmt {
         Statement::ExpressionStatement(expr_stmt) => {
-            Stmt::Expr(deal_width_expr(&expr_stmt.expression))
+            Stmt::Expr(deal_with_expr(&expr_stmt.expression))
+        }
+        Statement::VariableDeclaration(decl) => {
+            deal_with_vars(&decl.declarations[0])
         }
         other => panic!("Unsupported statement: {:?}", other),
     }
 }
 
-fn deal_width_expr(expr: &Expression) -> Expr {
+fn deal_with_vars(decl: &VariableDeclarator<'_>) -> crate::parser::Stmt {
+    let BindingPattern::BindingIdentifier(ident) = &decl.id else {
+        panic!("Only simple variable names are supported");
+    };
+    let init = decl
+        .init
+        .as_ref()
+        .expect("Variables must have an initial value");
+
+    Stmt::Let {
+        name: ident.name.to_string(),
+        value: deal_with_expr(init)
+    }
+}
+
+fn deal_with_expr(expr: &Expression) -> Expr {
     match expr {
         Expression::StringLiteral(lit) => {
             let text = lit.value.as_str().unwrap().to_string();
             Expr::Str(text)
         }
+        Expression::Identifier(ident) => Expr::Ident(ident.name.to_string()),
         Expression::CallExpression(call) => {
             if let Expression::StaticMemberExpression(member) = &call.callee {
                 if let Expression::Identifier(obj) = &member.object {
@@ -38,7 +57,7 @@ fn deal_width_expr(expr: &Expression) -> Expr {
                         let arg = call.arguments[0]
                             .as_expression()
                             .expect("console.log requires an argument");
-                        return Expr::ConsoleLog(Box::new(deal_width_expr(arg)));
+                        return Expr::ConsoleLog(Box::new(deal_with_expr(arg)));
                     }
                 }
             }

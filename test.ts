@@ -1,1 +1,3 @@
-console.log("Buna, lume!");
+let x = "Buna, lume!";
+let y = x
+console.log(y);

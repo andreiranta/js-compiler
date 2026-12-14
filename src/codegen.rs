@@ -1,9 +1,10 @@
+use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
 
 use cranelift_codegen::ir::{types, AbiParam, InstBuilder, Value};
 use cranelift_codegen::settings::{self, Configurable};
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
@@ -18,6 +19,7 @@ pub fn compile_to_binary(stmts: &[Stmt], output_path: &str) {
 struct Codegen {
     module: ObjectModule,
     puts_id: FuncId,
+    vars: HashMap<String, Variable>
 }
 
 impl Codegen {
@@ -41,7 +43,7 @@ impl Codegen {
             .declare_function("puts", Linkage::Import, &puts_sig)
             .unwrap();
 
-        Self { module, puts_id }
+        Self { module, puts_id, vars: HashMap::new() }
     }
 
     fn compile_main(&mut self, stmts: &[Stmt]) {
@@ -76,6 +78,12 @@ impl Codegen {
         match stmt {
             Stmt::Expr(expr) => {
                 self.compile_expr(builder, expr);
+            },
+            Stmt::Let { name, value } => {
+                let val = self.compile_expr(builder, value);
+                let var = builder.declare_var(types::I64);
+                builder.def_var(var, val);
+                self.vars.insert(name.clone(), var);
             }
         }
     }
@@ -92,6 +100,13 @@ impl Codegen {
 
                 let local_data = self.module.declare_data_in_func(data_id, builder.func);
                 builder.ins().symbol_value(types::I64, local_data)
+            }
+            Expr::Ident(name) => {
+                let var = *self
+                    .vars
+                    .get(name)
+                    .unwrap_or_else(|| panic!("Undefined variable: {name}"));
+                builder.use_var(var)
             }
             Expr::ConsoleLog(arg) => {
                 let ptr = self.compile_expr(builder, arg);
