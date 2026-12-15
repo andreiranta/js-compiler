@@ -1,9 +1,9 @@
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{BindingPattern, Expression, Statement, UnaryOperator, VariableDeclarator};
+use oxc_ast::ast::{BinaryOperator, BindingPattern, Expression, Statement, UnaryOperator, VariableDeclarator};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
-use crate::ast::{Expr, Stmt};
+use crate::ast::{Expr, Stmt, BinOp};
 
 pub fn parse(source: &str) -> Vec<Stmt> {
     let allocator = Allocator::default();
@@ -51,8 +51,29 @@ fn deal_with_expr(expr: &Expression) -> Expr {
                 if let Expression::NumericLiteral(lit) = &unary.argument {
                     return Expr::Int(-(lit.value as i32));
                 }
+
+                return Expr::Binary {
+                    left: Box::new(Expr::Int(0)),
+                    op: BinOp::Sub,
+                    right: Box::new(deal_with_expr(&unary.argument)),
+                };
             }
             panic!("Unsupported unary expression: {:?}", unary);
+        }
+        Expression::ParenthesizedExpression(paren) => deal_with_expr(&paren.expression),
+        Expression::BinaryExpression(bin) => {
+            let op = match bin.operator {
+                BinaryOperator::Addition => BinOp::Add,
+                BinaryOperator::Subtraction => BinOp::Sub,
+                BinaryOperator::Multiplication => BinOp::Mul,
+                BinaryOperator::Division => BinOp::Div,
+                other => panic!("Unsupported binary operator: {:?}", other),
+            };
+            Expr::Binary {
+                left: Box::new(deal_with_expr(&bin.left)),
+                op,
+                right: Box::new(deal_with_expr(&bin.right)),
+            }
         }
         Expression::StringLiteral(lit) => {
             let text = lit.value.as_str().unwrap().to_string();

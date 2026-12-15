@@ -8,7 +8,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
-use crate::ast::{Expr, Stmt};
+use crate::ast::{Expr, Stmt, BinOp};
 
 pub fn compile_to_binary(stmts: &[Stmt], output_path: &str) {
     let mut codegen = Codegen::new();
@@ -91,6 +91,17 @@ impl Codegen {
         }
     }
 
+    fn tag_i32(&self, builder: &mut FunctionBuilder, num: Value) -> Value {
+        let extended = builder.ins().sextend(types::I64, num);
+        let shifted = builder.ins().ishl_imm_s(extended, 1);
+        builder.ins().bor_imm_s(shifted, 1)
+    }
+
+    fn untag_i32(&self, builder: &mut FunctionBuilder, val: Value) -> Value {
+        let shifted = builder.ins().sshr_imm_s(val, 1);
+        builder.ins().ireduce(types::I32, shifted)
+    }
+
     fn compile_expr(&mut self, builder: &mut FunctionBuilder, expr: &Expr) -> Value {
         match expr {
             Expr::Int(n) => {
@@ -116,6 +127,22 @@ impl Codegen {
                     .get(name)
                     .unwrap_or_else(|| panic!("Undefined variable: {name}"));
                 builder.use_var(var)
+            }
+            Expr::Binary { left, op, right } => {
+                let lhs_tagged = self.compile_expr(builder, left);
+                let rhs_tagged = self.compile_expr(builder, right);
+
+                let lhs = self.untag_i32(builder, lhs_tagged);
+                let rhs = self.untag_i32(builder, rhs_tagged);
+
+                let result = match op {
+                    BinOp::Add => builder.ins().iadd(lhs, rhs),
+                    BinOp::Sub => builder.ins().isub(lhs, rhs),
+                    BinOp::Mul => builder.ins().imul(lhs, rhs),
+                    BinOp::Div => builder.ins().sdiv(lhs, rhs),
+                };
+
+                self.tag_i32(builder, result)
             }
             Expr::ConsoleLog(arg) => {
                 let val = self.compile_expr(builder, arg);
