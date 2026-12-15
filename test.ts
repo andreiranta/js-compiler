@@ -1,7 +1,10 @@
-let a = 10;
-let b = 5;
-let total = (a + b) * 3 - 4 / 2;
+let count: string | number = 10;
+console.log(count);
 
-console.log(total);
-console.log(-total);
-console.log("Math compiled to native machine code!");
+count = count + 5;
+console.log(count);
+
+console.log(count = count * 2);
+
+count = "Hello, world!";
+console.log(count);

@@ -128,6 +128,15 @@ impl Codegen {
                     .unwrap_or_else(|| panic!("Undefined variable: {name}"));
                 builder.use_var(var)
             }
+            Expr::Assign { name, value } => {
+                let val = self.compile_expr(builder, value);
+                let var = *self
+                    .vars
+                    .get(name)
+                    .unwrap_or_else(|| panic!("Undefined variable: {name}"));
+                builder.def_var(var, val);
+                val
+            }
             Expr::Binary { left, op, right } => {
                 let lhs_tagged = self.compile_expr(builder, left);
                 let rhs_tagged = self.compile_expr(builder, right);

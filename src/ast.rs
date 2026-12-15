@@ -18,6 +18,10 @@ pub enum Expr {
     Int(i32),
     Str(String),
     Ident(String),
+    Assign {
+        name: String,
+        value: Box<Expr>,
+    },
     ConsoleLog(Box<Expr>),
     Binary {
         left: Box<Expr>,

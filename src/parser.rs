@@ -1,5 +1,5 @@
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{BinaryOperator, BindingPattern, Expression, Statement, UnaryOperator, VariableDeclarator};
+use oxc_ast::ast::{AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression, Statement, UnaryOperator, VariableDeclarator};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
@@ -61,6 +61,18 @@ fn deal_with_expr(expr: &Expression) -> Expr {
             panic!("Unsupported unary expression: {:?}", unary);
         }
         Expression::ParenthesizedExpression(paren) => deal_with_expr(&paren.expression),
+        Expression::AssignmentExpression(assign) => {
+            if assign.operator != AssignmentOperator::Assign {
+                panic!("Unsupported assignment operator: {:?}", assign.operator);
+            }
+            let AssignmentTarget::AssignmentTargetIdentifier(ident) = &assign.left else {
+                panic!("Only simple variable assignments are supported");
+            };
+            Expr::Assign {
+                name: ident.name.to_string(),
+                value: Box::new(deal_with_expr(&assign.right)),
+            }
+        }
         Expression::BinaryExpression(bin) => {
             let op = match bin.operator {
                 BinaryOperator::Addition => BinOp::Add,
