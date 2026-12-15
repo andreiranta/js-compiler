@@ -10,6 +10,9 @@ use cranelift_object::{ObjectBuilder, ObjectModule};
 
 use crate::ast::{Expr, Stmt, BinOp};
 
+const TAG_I32: i64 = 0x01;
+const TAG_BOOL: i64 = 0x03;
+
 pub fn compile_to_binary(stmts: &[Stmt], output_path: &str) {
     let mut codegen = Codegen::new();
     codegen.compile_main(stmts);
@@ -92,23 +95,42 @@ impl Codegen {
     }
 
     fn tag_i32(&self, builder: &mut FunctionBuilder, num: Value) -> Value {
-        let extended = builder.ins().sextend(types::I64, num);
-        let shifted = builder.ins().ishl_imm_s(extended, 1);
-        builder.ins().bor_imm_s(shifted, 1)
+        let extended = builder.ins().uextend(types::I64, num);
+        let shifted = builder.ins().ishl_imm_s(extended, 32);
+        builder.ins().bor_imm_s(shifted, TAG_I32)
     }
 
     fn untag_i32(&self, builder: &mut FunctionBuilder, val: Value) -> Value {
-        let shifted = builder.ins().sshr_imm_s(val, 1);
+        let shifted = builder.ins().ushr_imm_s(val, 32);
         builder.ins().ireduce(types::I32, shifted)
+    }
+
+    fn tag_bool(&self, builder: &mut FunctionBuilder, b: Value) -> Value {
+        let extended = builder.ins().uextend(types::I64, b);
+        let shifted = builder.ins().ishl_imm_s(extended, 32);
+        builder.ins().bor_imm_s(shifted, TAG_BOOL)
+    }
+
+    fn untag_bool(&self, builder: &mut FunctionBuilder, val: Value) -> Value {
+        let shifted = builder.ins().ushr_imm_s(val, 32);
+        builder.ins().ireduce(types::I8, shifted)
     }
 
     fn compile_expr(&mut self, builder: &mut FunctionBuilder, expr: &Expr) -> Value {
         match expr {
             Expr::Int(n) => {
                 let raw = builder.ins().iconst(types::I32, *n as i64);
-                let extended = builder.ins().sextend(types::I64, raw);
-                let shifted = builder.ins().ishl_imm_s(extended, 1);
-                builder.ins().bor_imm_s(shifted, 1)
+                self.tag_i32(builder, raw)
+            }
+            Expr::Bool(b) => {
+                let raw = builder.ins().iconst(types::I8, *b as i64);
+                self.tag_bool(builder, raw)
+            }
+            Expr::Not(inner) => {
+                let val = self.compile_expr(builder, inner);
+                let raw = self.untag_bool(builder, val);
+                let inverted = builder.ins().bxor_imm_s(raw, 1);
+                self.tag_bool(builder, inverted)
             }
             Expr::Str(text) => {
                 let mut data_desc = DataDescription::new();

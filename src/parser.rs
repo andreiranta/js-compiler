@@ -46,19 +46,23 @@ fn deal_with_vars(decl: &VariableDeclarator<'_>) -> crate::parser::Stmt {
 fn deal_with_expr(expr: &Expression) -> Expr {
     match expr {
         Expression::NumericLiteral(lit) => Expr::Int(lit.value as i32),
+        Expression::BooleanLiteral(lit) => Expr::Bool(lit.value),
         Expression::UnaryExpression(unary) => {
-            if unary.operator == UnaryOperator::UnaryNegation {
-                if let Expression::NumericLiteral(lit) = &unary.argument {
-                    return Expr::Int(-(lit.value as i32));
-                }
+            match unary.operator {    
+                UnaryOperator::UnaryNegation => {
+                    if let Expression::NumericLiteral(lit) = &unary.argument {
+                        return Expr::Int(-(lit.value as i32));
+                    }
 
-                return Expr::Binary {
-                    left: Box::new(Expr::Int(0)),
-                    op: BinOp::Sub,
-                    right: Box::new(deal_with_expr(&unary.argument)),
-                };
+                    return Expr::Binary {
+                        left: Box::new(Expr::Int(0)),
+                        op: BinOp::Sub,
+                        right: Box::new(deal_with_expr(&unary.argument)),
+                    };
+                }
+                UnaryOperator::LogicalNot => Expr::Not(Box::new(deal_with_expr(&unary.argument))),
+                other => panic!("Unsupported unary expression: {:?}", other)
             }
-            panic!("Unsupported unary expression: {:?}", unary);
         }
         Expression::ParenthesizedExpression(paren) => deal_with_expr(&paren.expression),
         Expression::AssignmentExpression(assign) => {

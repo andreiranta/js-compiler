@@ -16,8 +16,10 @@ pub enum BinOp {
 #[derive(Debug)]
 pub enum Expr {
     Int(i32),
+    Bool(bool),
     Str(String),
     Ident(String),
+    Not(Box<Expr>),
     Assign {
         name: String,
         value: Box<Expr>,
