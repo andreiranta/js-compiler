@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
 
+use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{types, AbiParam, InstBuilder, Value};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
@@ -163,17 +164,47 @@ impl Codegen {
                 let lhs_tagged = self.compile_expr(builder, left);
                 let rhs_tagged = self.compile_expr(builder, right);
 
-                let lhs = self.untag_i32(builder, lhs_tagged);
-                let rhs = self.untag_i32(builder, rhs_tagged);
+                match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                        let lhs = self.untag_i32(builder, lhs_tagged);
+                        let rhs = self.untag_i32(builder, rhs_tagged);
 
-                let result = match op {
-                    BinOp::Add => builder.ins().iadd(lhs, rhs),
-                    BinOp::Sub => builder.ins().isub(lhs, rhs),
-                    BinOp::Mul => builder.ins().imul(lhs, rhs),
-                    BinOp::Div => builder.ins().sdiv(lhs, rhs),
-                };
+                        let result = match op {
+                            BinOp::Add => builder.ins().iadd(lhs, rhs),
+                            BinOp::Sub => builder.ins().isub(lhs, rhs),
+                            BinOp::Mul => builder.ins().imul(lhs, rhs),
+                            BinOp::Div => builder.ins().sdiv(lhs, rhs),
+                            _ => unreachable!(),
+                        };
 
-                self.tag_i32(builder, result)
+                        self.tag_i32(builder, result)
+                    }
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                        let lhs = self.untag_i32(builder, lhs_tagged);
+                        let rhs = self.untag_i32(builder, rhs_tagged);
+
+                        let cc = match op {
+                            BinOp::Lt => IntCC::SignedLessThan,
+                            BinOp::Le => IntCC::SignedLessThanOrEqual,
+                            BinOp::Gt => IntCC::SignedGreaterThan,
+                            BinOp::Ge => IntCC::SignedGreaterThanOrEqual,
+                            _ => unreachable!(),
+                        };
+
+                        let cmp = builder.ins().icmp(cc, lhs, rhs);
+                        self.tag_bool(builder, cmp)
+                    }
+                    BinOp::Eq | BinOp::Ne => {
+                        let cc = match op {
+                            BinOp::Eq => IntCC::Equal,
+                            BinOp::Ne => IntCC::NotEqual,
+                            _ => unreachable!(),
+                        };
+
+                        let cmp = builder.ins().icmp(cc, lhs_tagged, rhs_tagged);
+                        self.tag_bool(builder, cmp)
+                    }
+                }
             }
             Expr::ConsoleLog(arg) => {
                 let val = self.compile_expr(builder, arg);

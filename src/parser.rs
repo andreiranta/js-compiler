@@ -83,6 +83,12 @@ fn deal_with_expr(expr: &Expression) -> Expr {
                 BinaryOperator::Subtraction => BinOp::Sub,
                 BinaryOperator::Multiplication => BinOp::Mul,
                 BinaryOperator::Division => BinOp::Div,
+                BinaryOperator::LessThan => BinOp::Lt,
+                BinaryOperator::LessEqualThan => BinOp::Le,
+                BinaryOperator::GreaterThan => BinOp::Gt,
+                BinaryOperator::GreaterEqualThan => BinOp::Ge,
+                BinaryOperator::StrictEquality => BinOp::Eq,
+                BinaryOperator::StrictInequality => BinOp::Ne,
                 other => panic!("Unsupported binary operator: {:?}", other),
             };
             Expr::Binary {
