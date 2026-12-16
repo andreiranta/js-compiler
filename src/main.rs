@@ -4,7 +4,7 @@ mod codegen;
 mod parser;
 
 fn main() {
-    let source_code = fs::read_to_string("./test/comparasions.ts").unwrap();
+    let source_code = fs::read_to_string("./test/scopes.ts").unwrap();
 
     let ast = parser::parse(source_code.as_str());
     codegen::compile_to_binary(&ast, "app");

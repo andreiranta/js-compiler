@@ -24,6 +24,9 @@ fn deal_with_stmt(stmt: &Statement) -> Stmt {
         Statement::VariableDeclaration(decl) => {
             deal_with_vars(&decl.declarations[0])
         }
+        Statement::BlockStatement(block) => {
+            Stmt::Block(block.body.iter().map(deal_with_stmt).collect())
+        }
         other => panic!("Unsupported statement: {:?}", other),
     }
 }

@@ -23,7 +23,7 @@ pub fn compile_to_binary(stmts: &[Stmt], output_path: &str) {
 struct Codegen {
     module: ObjectModule,
     console_log_id: FuncId,
-    vars: HashMap<String, Variable>
+    scopes: Vec<HashMap<String, Option<Variable>>>
 }
 
 impl Codegen {
@@ -49,8 +49,45 @@ impl Codegen {
         Self {
             module,
             console_log_id,
-            vars: HashMap::new()
+            scopes: vec![HashMap::new()]
         }
+    }
+
+    fn enter_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    fn exit_scope(&mut self) {
+        assert!(self.scopes.len() > 1, "Cannot pop the root scope");
+        self.scopes.pop();
+    }
+
+    fn hoist_declarations(&mut self, stmts: &[Stmt]) {
+        let current_scope = self.scopes.last_mut().expect("No active lexical scope");
+        for stmt in stmts {
+            if let Stmt::Let { name, .. } = stmt {
+                if current_scope.contains_key(name) {
+                    panic!("Compile error: Variable '{name}' is already declared in this scope");
+                }
+                current_scope.insert(name.clone(), None);
+            }
+        }
+    }
+
+    fn initialize_var(&mut self, name: &str, var: Variable) {
+        let current_scope = self.scopes.last_mut().expect("No active lexical scope");
+        current_scope.insert(name.to_string(), Some(var));
+    }
+
+    fn resolve_var(&self, name: &str) -> Variable {
+        for scope in self.scopes.iter().rev() {
+            if let Some(entry) = scope.get(name) {
+                return entry.unwrap_or_else(|| {
+                    panic!("Compile error: Cannot access '{name}' before initialization")
+                });
+            }
+        }
+        panic!("Compile error: Undefined variable '{name}'");
     }
 
     fn compile_main(&mut self, stmts: &[Stmt]) {
@@ -70,6 +107,7 @@ impl Codegen {
         builder.switch_to_block(block);
         builder.seal_block(block);
 
+        self.hoist_declarations(stmts);
         for stmt in stmts {
             self.compile_stmt(&mut builder, stmt);
         }
@@ -90,7 +128,15 @@ impl Codegen {
                 let val = self.compile_expr(builder, value);
                 let var = builder.declare_var(types::I64);
                 builder.def_var(var, val);
-                self.vars.insert(name.clone(), var);
+                self.initialize_var(name, var);
+            },
+            Stmt::Block(stmts) => {
+                self.enter_scope();
+                self.hoist_declarations(stmts);
+                for inner in stmts {
+                    self.compile_stmt(builder, inner);
+                }
+                self.exit_scope();
             }
         }
     }
@@ -145,18 +191,12 @@ impl Codegen {
                 builder.ins().symbol_value(types::I64, local_data)
             }
             Expr::Ident(name) => {
-                let var = *self
-                    .vars
-                    .get(name)
-                    .unwrap_or_else(|| panic!("Undefined variable: {name}"));
+                let var = self.resolve_var(name);
                 builder.use_var(var)
             }
             Expr::Assign { name, value } => {
                 let val = self.compile_expr(builder, value);
-                let var = *self
-                    .vars
-                    .get(name)
-                    .unwrap_or_else(|| panic!("Undefined variable: {name}"));
+                let var = self.resolve_var(name);
                 builder.def_var(var, val);
                 val
             }

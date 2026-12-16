@@ -3,6 +3,7 @@
 pub enum Stmt {
     Expr(Expr),
     Let { name: String, value: Expr },
+    Block(Vec<Stmt>)
 }
 
 #[derive(Debug, Clone, Copy)]
