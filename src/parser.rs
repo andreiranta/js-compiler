@@ -1,9 +1,9 @@
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression, LogicalOperator, Statement, UnaryOperator, VariableDeclarator};
+use oxc_ast::ast::{AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression, LogicalOperator, SimpleAssignmentTarget, Statement, UnaryOperator, UpdateOperator, VariableDeclarator};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
-use crate::ast::{BinOp, Expr, LogicalOp, Stmt};
+use crate::ast::{BinOp, Expr, LogicalOp, Stmt, UpdateOp};
 
 pub fn parse(source: &str) -> Vec<Stmt> {
     let allocator = Allocator::default();
@@ -137,7 +137,21 @@ fn deal_with_expr(expr: &Expression) -> Expr {
                 op,
                 right: Box::new(deal_with_expr(&logic.right)),
             }
-        },
+        }
+        Expression::UpdateExpression(update) => {
+            let SimpleAssignmentTarget::AssignmentTargetIdentifier(ident) = &update.argument else {
+                panic!("Only simple variable targets are supported for ++/--");
+            };
+            let op = match update.operator {
+                UpdateOperator::Increment => UpdateOp::Inc,
+                UpdateOperator::Decrement => UpdateOp::Dec,
+            };
+            Expr::Update {
+                name: ident.name.to_string(),
+                op,
+                prefix: update.prefix,
+            }
+        }
         other => panic!("Unsupported expression: {:?}", other),
     }
 }

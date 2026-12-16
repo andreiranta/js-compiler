@@ -9,7 +9,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
-use crate::ast::{BinOp, Expr, LogicalOp, Stmt};
+use crate::ast::{BinOp, Expr, LogicalOp, Stmt, UpdateOp};
 
 const TAG_I32: i64 = 0x01;
 const TAG_BOOL: i64 = 0x03;
@@ -336,6 +336,26 @@ impl Codegen {
                 builder.seal_block(merge_block);
                 builder.switch_to_block(merge_block);
                 builder.block_params(merge_block)[0]
+            }
+            Expr::Update { name, op, prefix } => {
+                let var = self.resolve_var(name);
+                let old_tagged = builder.use_var(var);
+                let old_raw = self.untag_i32(builder, old_tagged);
+                let one = builder.ins().iconst(types::I32, 1);
+
+                let new_raw = match op {
+                    UpdateOp::Inc => builder.ins().iadd(old_raw, one),
+                    UpdateOp::Dec => builder.ins().isub(old_raw, one),
+                };
+                let new_tagged = self.tag_i32(builder, new_raw);
+
+                builder.def_var(var, new_tagged);
+
+                if *prefix {
+                    new_tagged
+                } else {
+                    old_tagged
+                }
             }
         }
     }

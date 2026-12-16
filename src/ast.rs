@@ -31,6 +31,12 @@ pub enum LogicalOp {
     Or,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum UpdateOp {
+    Inc,
+    Dec,
+}
+
 #[derive(Debug)]
 pub enum Expr {
     Int(i32),
@@ -46,6 +52,11 @@ pub enum Expr {
         left: Box<Expr>,
         op: LogicalOp,
         right: Box<Expr>,
+    },
+    Update {
+        name: String,
+        op: UpdateOp,
+        prefix: bool,
     },
     ConsoleLog(Box<Expr>),
     Binary {
