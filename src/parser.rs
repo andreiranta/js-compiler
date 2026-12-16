@@ -1,9 +1,9 @@
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression, Statement, UnaryOperator, VariableDeclarator};
+use oxc_ast::ast::{AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression, LogicalOperator, Statement, UnaryOperator, VariableDeclarator};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
-use crate::ast::{Expr, Stmt, BinOp};
+use crate::ast::{BinOp, Expr, LogicalOp, Stmt};
 
 pub fn parse(source: &str) -> Vec<Stmt> {
     let allocator = Allocator::default();
@@ -126,6 +126,18 @@ fn deal_with_expr(expr: &Expression) -> Expr {
             }
             panic!("Unsupported function call");
         }
+        Expression::LogicalExpression(logic) => {
+            let op = match logic.operator {
+                LogicalOperator::And => LogicalOp::And,
+                LogicalOperator::Or => LogicalOp::Or,
+                other => panic!("Unsupported logical operator: {:?}", other),
+            };
+            Expr::Logical {
+                left: Box::new(deal_with_expr(&logic.left)),
+                op,
+                right: Box::new(deal_with_expr(&logic.right)),
+            }
+        },
         other => panic!("Unsupported expression: {:?}", other),
     }
 }

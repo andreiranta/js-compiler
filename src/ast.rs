@@ -25,6 +25,12 @@ pub enum BinOp {
     Ne
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum LogicalOp {
+    And,
+    Or,
+}
+
 #[derive(Debug)]
 pub enum Expr {
     Int(i32),
@@ -35,6 +41,11 @@ pub enum Expr {
     Assign {
         name: String,
         value: Box<Expr>,
+    },
+    Logical {
+        left: Box<Expr>,
+        op: LogicalOp,
+        right: Box<Expr>,
     },
     ConsoleLog(Box<Expr>),
     Binary {

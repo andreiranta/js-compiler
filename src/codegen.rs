@@ -9,7 +9,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
-use crate::ast::{Expr, Stmt, BinOp};
+use crate::ast::{BinOp, Expr, LogicalOp, Stmt};
 
 const TAG_I32: i64 = 0x01;
 const TAG_BOOL: i64 = 0x03;
@@ -304,6 +304,38 @@ impl Codegen {
                 builder.ins().call(log_callee, &[val]);
 
                 builder.ins().iconst(types::I64, 0)
+            }
+            Expr::Logical { left, op, right } => {
+                let lhs_val = self.compile_expr(builder, left);
+                let truthy = self.is_truthy(builder, lhs_val);
+
+                let rhs_block = builder.create_block();
+                let merge_block = builder.create_block();
+                builder.append_block_param(merge_block, types::I64);
+
+                match op {
+                    LogicalOp::And => {
+                        // Truthy lhs -> evaluate rhs; Falsy lhs -> short-circuit with lhs_val
+                        builder
+                            .ins()
+                            .brif(truthy, rhs_block, &[], merge_block, &[lhs_val.into()]);
+                    }
+                    LogicalOp::Or => {
+                        // Truthy lhs -> short-circuit with lhs_val; Falsy lhs -> evaluate rhs
+                        builder
+                            .ins()
+                            .brif(truthy, merge_block, &[lhs_val.into()], rhs_block, &[]);
+                    }
+                }
+
+                builder.seal_block(rhs_block);
+                builder.switch_to_block(rhs_block);
+                let rhs_val = self.compile_expr(builder, right);
+                builder.ins().jump(merge_block, &[rhs_val.into()]);
+
+                builder.seal_block(merge_block);
+                builder.switch_to_block(merge_block);
+                builder.block_params(merge_block)[0]
             }
         }
     }
