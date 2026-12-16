@@ -3,7 +3,12 @@
 pub enum Stmt {
     Expr(Expr),
     Let { name: String, value: Expr },
-    Block(Vec<Stmt>)
+    Block(Vec<Stmt>),
+    If {
+        cond: Expr,
+        then_branch: Box<Stmt>,
+        else_branch: Option<Box<Stmt>>,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

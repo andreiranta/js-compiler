@@ -90,6 +90,11 @@ impl Codegen {
         panic!("Compile error: Undefined variable '{name}'");
     }
 
+    fn is_truthy(&self, builder: &mut FunctionBuilder, val: Value) -> Value {
+        let payload = builder.ins().band_imm_s(val, !0xFF);
+        builder.ins().icmp_imm_s(IntCC::NotEqual, payload, 0)
+    }
+
     fn compile_main(&mut self, stmts: &[Stmt]) {
         let mut main_sig = self.module.make_signature();
         main_sig.returns.push(AbiParam::new(types::I32));
@@ -138,6 +143,50 @@ impl Codegen {
                 }
                 self.exit_scope();
             }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                let cond_val = self.compile_expr(builder, cond);
+                let truthy = self.is_truthy(builder, cond_val);
+
+                let then_block = builder.create_block();
+                let merge_block = builder.create_block();
+
+                if let Some(else_stmt) = else_branch {
+                    let else_block = builder.create_block();
+                    builder
+                        .ins()
+                        .brif(truthy, then_block, &[], else_block, &[]);
+
+                    // Compile `then` branch
+                    builder.seal_block(then_block);
+                    builder.switch_to_block(then_block);
+                    self.compile_stmt(builder, then_branch);
+                    builder.ins().jump(merge_block, &[]);
+
+                    // Compile `else` branch
+                    builder.seal_block(else_block);
+                    builder.switch_to_block(else_block);
+                    self.compile_stmt(builder, else_stmt);
+                    builder.ins().jump(merge_block, &[]);
+                } else {
+                    builder
+                        .ins()
+                        .brif(truthy, then_block, &[], merge_block, &[]);
+
+                    // Compile `then` branch
+                    builder.seal_block(then_block);
+                    builder.switch_to_block(then_block);
+                    self.compile_stmt(builder, then_branch);
+                    builder.ins().jump(merge_block, &[]);
+                }
+
+                // Both predecessors have jumped to merge_block; seal and continue
+                builder.seal_block(merge_block);
+                builder.switch_to_block(merge_block);
+            }
         }
     }
 
@@ -181,6 +230,7 @@ impl Codegen {
             }
             Expr::Str(text) => {
                 let mut data_desc = DataDescription::new();
+                data_desc.set_align(8);
                 let c_string = format!("{text}\0");
                 data_desc.define(c_string.into_bytes().into_boxed_slice());
 

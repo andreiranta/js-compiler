@@ -27,6 +27,14 @@ fn deal_with_stmt(stmt: &Statement) -> Stmt {
         Statement::BlockStatement(block) => {
             Stmt::Block(block.body.iter().map(deal_with_stmt).collect())
         }
+        Statement::IfStatement(if_stmt) => Stmt::If {
+            cond: deal_with_expr(&if_stmt.test),
+            then_branch: Box::new(deal_with_stmt(&if_stmt.consequent)),
+            else_branch: if_stmt
+                .alternate
+                .as_ref()
+                .map(|alt| Box::new(deal_with_stmt(alt))),
+        },
         other => panic!("Unsupported statement: {:?}", other),
     }
 }
