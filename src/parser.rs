@@ -1,5 +1,5 @@
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression, LogicalOperator, SimpleAssignmentTarget, Statement, UnaryOperator, UpdateOperator, VariableDeclarator};
+use oxc_ast::ast::{AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression, ForStatementInit, LogicalOperator, SimpleAssignmentTarget, Statement, UnaryOperator, UpdateOperator, VariableDeclarator};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
@@ -35,6 +35,42 @@ fn deal_with_stmt(stmt: &Statement) -> Stmt {
                 .as_ref()
                 .map(|alt| Box::new(deal_with_stmt(alt))),
         },
+        Statement::WhileStatement(while_stmt) => Stmt::While {
+            cond: deal_with_expr(&while_stmt.test),
+            body: Box::new(deal_with_stmt(&while_stmt.body)),
+        },
+        Statement::ForStatement(for_stmt) => {
+            let init = for_stmt.init.as_ref().map(|init| match init {
+                ForStatementInit::VariableDeclaration(decl) => {
+                    Box::new(deal_with_vars(&decl.declarations[0]))
+                }
+                other => {
+                    let expr = other
+                        .as_expression()
+                        .expect("Unsupported for-loop initializer");
+                    Box::new(Stmt::Expr(deal_with_expr(expr)))
+                }
+            });
+
+            Stmt::For {
+                init,
+                cond: for_stmt.test.as_ref().map(deal_with_expr),
+                update: for_stmt.update.as_ref().map(deal_with_expr),
+                body: Box::new(deal_with_stmt(&for_stmt.body)),
+            }
+        }
+        Statement::BreakStatement(break_stmt) => {
+            if break_stmt.label.is_some() {
+                panic!("SyntaxError: Labeled break statements are not supported yet");
+            }
+            Stmt::Break
+        }
+        Statement::ContinueStatement(cont_stmt) => {
+            if cont_stmt.label.is_some() {
+                panic!("SyntaxError: Labeled continue statements are not supported yet");
+            }
+            Stmt::Continue
+        }
         other => panic!("Unsupported statement: {:?}", other),
     }
 }

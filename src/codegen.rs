@@ -3,7 +3,7 @@ use std::fs;
 use std::process::Command;
 
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{types, AbiParam, InstBuilder, Value};
+use cranelift_codegen::ir::{AbiParam, Block, InstBuilder, Value, types};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, FuncId, Linkage, Module};
@@ -23,7 +23,9 @@ pub fn compile_to_binary(stmts: &[Stmt], output_path: &str) {
 struct Codegen {
     module: ObjectModule,
     console_log_id: FuncId,
-    scopes: Vec<HashMap<String, Option<Variable>>>
+    scopes: Vec<HashMap<String, Option<Variable>>>,
+    loop_stack: Vec<(Block, Block)>,
+    block_terminated: bool,
 }
 
 impl Codegen {
@@ -49,7 +51,9 @@ impl Codegen {
         Self {
             module,
             console_log_id,
-            scopes: vec![HashMap::new()]
+            scopes: vec![HashMap::new()],
+            loop_stack: Vec::new(),
+            block_terminated: false
         }
     }
 
@@ -163,14 +167,20 @@ impl Codegen {
                     // Compile `then` branch
                     builder.seal_block(then_block);
                     builder.switch_to_block(then_block);
+                    self.block_terminated = false;
                     self.compile_stmt(builder, then_branch);
-                    builder.ins().jump(merge_block, &[]);
+                    if !self.block_terminated {
+                        builder.ins().jump(merge_block, &[]);
+                    }
 
                     // Compile `else` branch
                     builder.seal_block(else_block);
                     builder.switch_to_block(else_block);
+                    self.block_terminated = false;
                     self.compile_stmt(builder, else_stmt);
-                    builder.ins().jump(merge_block, &[]);
+                    if !self.block_terminated {
+                        builder.ins().jump(merge_block, &[]);
+                    }
                 } else {
                     builder
                         .ins()
@@ -179,13 +189,127 @@ impl Codegen {
                     // Compile `then` branch
                     builder.seal_block(then_block);
                     builder.switch_to_block(then_block);
+                    self.block_terminated = false;
                     self.compile_stmt(builder, then_branch);
-                    builder.ins().jump(merge_block, &[]);
+                    if !self.block_terminated {
+                        builder.ins().jump(merge_block, &[]);
+                    }
                 }
 
-                // Both predecessors have jumped to merge_block; seal and continue
                 builder.seal_block(merge_block);
                 builder.switch_to_block(merge_block);
+                self.block_terminated = false;
+            }
+            Stmt::While { cond, body } => {
+                let header_block = builder.create_block();
+                let body_block = builder.create_block();
+                let exit_block = builder.create_block();
+
+                builder.ins().jump(header_block, &[]);
+
+                // Evaluate loop condition (do not seal header_block until back-edge is emitted)
+                builder.switch_to_block(header_block);
+                self.block_terminated = false;
+                let cond_val = self.compile_expr(builder, cond);
+                let truthy = self.is_truthy(builder, cond_val);
+                builder
+                    .ins()
+                    .brif(truthy, body_block, &[], exit_block, &[]);
+
+                // Compile loop body
+                builder.seal_block(body_block);
+                builder.switch_to_block(body_block);
+                self.block_terminated = false;
+                self.loop_stack.push((header_block, exit_block));
+                self.compile_stmt(builder, body);
+                self.loop_stack.pop();
+
+                if !self.block_terminated {
+                    builder.ins().jump(header_block, &[]);
+                }
+
+                // All back-edges and breaks are now in place
+                builder.seal_block(header_block);
+                builder.seal_block(exit_block);
+                builder.switch_to_block(exit_block);
+                self.block_terminated = false;
+            }
+            Stmt::For {
+                init,
+                cond,
+                update,
+                body,
+            } => {
+                // Header `let` declarations live in their own scope wrapping the loop
+                self.enter_scope();
+                if let Some(init_stmt) = init {
+                    self.hoist_declarations(std::slice::from_ref(init_stmt));
+                    self.compile_stmt(builder, init_stmt);
+                }
+
+                let header_block = builder.create_block();
+                let body_block = builder.create_block();
+                let update_block = builder.create_block();
+                let exit_block = builder.create_block();
+
+                builder.ins().jump(header_block, &[]);
+
+                // Condition check
+                builder.switch_to_block(header_block);
+                self.block_terminated = false;
+                if let Some(cond_expr) = cond {
+                    let cond_val = self.compile_expr(builder, cond_expr);
+                    let truthy = self.is_truthy(builder, cond_val);
+                    builder
+                        .ins()
+                        .brif(truthy, body_block, &[], exit_block, &[]);
+                } else {
+                    builder.ins().jump(body_block, &[]);
+                }
+
+                // Loop body (`continue` targets update_block so the step still runs)
+                builder.seal_block(body_block);
+                builder.switch_to_block(body_block);
+                self.block_terminated = false;
+                self.loop_stack.push((update_block, exit_block));
+                self.compile_stmt(builder, body);
+                self.loop_stack.pop();
+
+                if !self.block_terminated {
+                    builder.ins().jump(update_block, &[]);
+                }
+
+                // Update step
+                builder.seal_block(update_block);
+                builder.switch_to_block(update_block);
+                self.block_terminated = false;
+                if let Some(update_expr) = update {
+                    self.compile_expr(builder, update_expr);
+                }
+                builder.ins().jump(header_block, &[]);
+
+                // Seal header & exit after back-edge and breaks are emitted
+                builder.seal_block(header_block);
+                builder.seal_block(exit_block);
+                builder.switch_to_block(exit_block);
+                self.block_terminated = false;
+                self.exit_scope();
+            }
+            Stmt::Break => {
+                let &(_, break_target) = self
+                    .loop_stack
+                    .last()
+                    .expect("SyntaxError: Illegal break statement outside of loop");
+                builder.ins().jump(break_target, &[]);
+                self.block_terminated = true;
+            }
+            Stmt::Continue => {
+                let &(continue_target, _) = self
+                    .loop_stack
+                    .last()
+                    .expect("SyntaxError: Illegal continue statement outside of loop");
+                builder.ins().jump(continue_target, &[]);
+                self.block_terminated = true;
             }
         }
     }
