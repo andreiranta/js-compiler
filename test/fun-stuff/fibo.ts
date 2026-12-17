@@ -1,4 +1,4 @@
-let n = 20;
+let n = 100;
 let a = 1;
 let b = 1;
 
