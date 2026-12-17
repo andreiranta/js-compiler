@@ -45,6 +45,13 @@ void rt_console_log(int64_t value) {
         // asume a string
         ObjHeader *hdr = (ObjHeader *)(uintptr_t)value;
         switch (hdr->type) {
+            case OBJ_HEAP_NUMBER: {
+                double num = ((ObjHeapNumber *)hdr)->value;
+                // this diverges from js standard implementation, as valus such as 0.300..004 are rounded. When switching the runtime to Rust
+                // it should hopefully be automatically fixed
+                printf("%.15g\n", num);
+                break;
+            }
             case OBJ_STRING: {
                 ObjString *str = (ObjString *)hdr;
                 fwrite(str->data, 1, str->length, stdout);

@@ -4,10 +4,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 _Static_assert(sizeof(ObjHeader) == 8, "ObjHeader must be 8 bytes");
 _Static_assert(offsetof(ObjString, length) == 8, "ObjString.length must be at offset 8");
 _Static_assert(offsetof(ObjString, data) == 16, "ObjString.data must be at offset 16");
+_Static_assert(sizeof(ObjHeapNumber) == 16, "ObjHeapNumber must be 16 bytes");
+_Static_assert(offsetof(ObjHeapNumber, value) == 8, "ObjHeapNumber.value must be at offset 8");
 
 static uint64_t live_allocs = 0;
 
@@ -76,6 +79,10 @@ int8_t rt_is_truthy_obj(int64_t val) {
     }
     ObjHeader *hdr = (ObjHeader *)(uintptr_t)val;
     switch (hdr->type) {
+        case OBJ_HEAP_NUMBER: {
+            double n = ((ObjHeapNumber *)hdr)->value;
+            return n != 0.0 && !isnan(n);
+        }
         case OBJ_STRING:
             return ((ObjString *)hdr)->length != 0;
         case OBJ_ARRAY:
@@ -109,4 +116,81 @@ int64_t rt_string_new(const char *bytes, uint32_t length) {
 #endif
 
     return (int64_t)(uintptr_t)str;
+}
+
+int64_t rt_number_new(double value) {
+    ObjHeapNumber *num = (ObjHeapNumber *)malloc(sizeof(ObjHeapNumber));
+    if (!num) {
+        fprintf(stderr, "Fatal: out of memory\n");
+        exit(1);
+    }
+    num->header.refcount = 1;
+    num->header.type = OBJ_HEAP_NUMBER;
+    num->value = value;
+
+    live_allocs++;
+#ifdef DEBUG_MEM
+    printf("[alloc]   obj=%p type=%u val=%.17g (live=%llu)\n",
+           (void *)num, num->header.type, value, (unsigned long long)live_allocs);
+#endif
+    return (int64_t)(uintptr_t)num;
+}
+
+static double to_double(int64_t val) {
+    if ((val & 1) == 1) {
+        if ((uint8_t)(val & 0xFF) == 0x01) { // TAG_I32
+            return (double)(int32_t)((uint64_t)val >> 32);
+        }
+        fprintf(stderr, "TypeError: expected number\n");
+        exit(1);
+    }
+    if (val == 0) {
+        fprintf(stderr, "TypeError: expected number, got undefined\n");
+        exit(1);
+    }
+    ObjHeader *hdr = (ObjHeader *)(uintptr_t)val;
+    if (hdr->type == OBJ_HEAP_NUMBER) {
+        return ((ObjHeapNumber *)hdr)->value;
+    }
+    fprintf(stderr, "TypeError: expected number\n");
+    exit(1);
+}
+
+static int64_t box_result(double res) {
+    // Keep exact i32 results unboxed (preserving -0.0 as a heap double)
+    if (!isnan(res) && !isinf(res) && res >= (double)INT32_MIN && res <= (double)INT32_MAX) {
+        int32_t i = (int32_t)res;
+        if ((double)i == res && !(i == 0 && signbit(res))) {
+            return (int64_t)(((uint64_t)(uint32_t)i << 32) | 0x01);
+        }
+    }
+    return rt_number_new(res);
+}
+
+int64_t rt_add_num(int64_t lhs, int64_t rhs) {
+    return box_result(to_double(lhs) + to_double(rhs));
+}
+
+int64_t rt_sub_num(int64_t lhs, int64_t rhs) {
+    return box_result(to_double(lhs) - to_double(rhs));
+}
+
+int64_t rt_mul_num(int64_t lhs, int64_t rhs) {
+    return box_result(to_double(lhs) * to_double(rhs));
+}
+
+int64_t rt_div_num(int64_t lhs, int64_t rhs) {
+    return box_result(to_double(lhs) / to_double(rhs));
+}
+
+int8_t rt_cmp_num(int64_t lhs, int64_t rhs, int32_t op) {
+    double a = to_double(lhs);
+    double b = to_double(rhs);
+    switch (op) {
+        case 0: return a < b;
+        case 1: return a <= b;
+        case 2: return a > b;
+        case 3: return a >= b;
+        default: return 0;
+    }
 }

@@ -17,12 +17,21 @@ typedef struct {
     uint32_t type;     // ObjType
 } ObjHeader;
 
+// memory definitions
+
+// string
 typedef struct {
     ObjHeader header;
     uint32_t length;   // Byte length (excluding trailing '\0')
     uint32_t reserved; // Keeps data[] 8-byte aligned at offset 16
     char data[];       // UTF-8 bytes + '\0'
 } ObjString;
+
+// heap number (f64)
+typedef struct {
+    ObjHeader header; // 8 bytes
+    double value;     // 8 bytes, offset 8
+} ObjHeapNumber;
 
 // when a value / data type is subscribed to, we can increase the refcount (preventing it from being freed)
 void rt_retain(int64_t val);
@@ -32,5 +41,13 @@ void rt_release(int64_t val);
 int8_t rt_is_truthy_obj(int64_t val);
 
 int64_t rt_string_new(const char *bytes, uint32_t length);
+
+int64_t rt_number_new(double value);
+// arithmetic operations for f64
+int64_t rt_add_num(int64_t lhs, int64_t rhs);
+int64_t rt_sub_num(int64_t lhs, int64_t rhs);
+int64_t rt_mul_num(int64_t lhs, int64_t rhs);
+int64_t rt_div_num(int64_t lhs, int64_t rhs);
+int8_t  rt_cmp_num(int64_t lhs, int64_t rhs, int32_t op);
 
 #endif

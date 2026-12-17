@@ -30,6 +30,12 @@ struct Codegen {
     scopes: Vec<HashMap<String, Option<Variable>>>,
     loop_stack: Vec<(Block, Block, usize)>,
     block_terminated: bool,
+    number_new_id: FuncId,
+    add_num_id: FuncId,
+    sub_num_id: FuncId,
+    mul_num_id: FuncId,
+    div_num_id: FuncId,
+    cmp_num_id: FuncId
 }
 
 impl Codegen {
@@ -69,12 +75,52 @@ impl Codegen {
             .declare_function("rt_is_truthy_obj", Linkage::Import, &truthy_sig)
             .unwrap();
 
+        let mut num_new_sig = module.make_signature();
+        num_new_sig.params.push(AbiParam::new(types::F64));
+        num_new_sig.returns.push(AbiParam::new(types::I64));
+        let number_new_id = module
+            .declare_function("rt_number_new", Linkage::Import, &num_new_sig)
+            .unwrap();
+
+        let mut bin_num_sig = module.make_signature();
+        bin_num_sig.params.push(AbiParam::new(types::I64));
+        bin_num_sig.params.push(AbiParam::new(types::I64));
+        bin_num_sig.returns.push(AbiParam::new(types::I64));
+
+        let add_num_id = module
+            .declare_function("rt_add_num", Linkage::Import, &bin_num_sig)
+            .unwrap();
+        let sub_num_id = module
+            .declare_function("rt_sub_num", Linkage::Import, &bin_num_sig)
+            .unwrap();
+        let mul_num_id = module
+            .declare_function("rt_mul_num", Linkage::Import, &bin_num_sig)
+            .unwrap();
+        let div_num_id = module
+            .declare_function("rt_div_num", Linkage::Import, &bin_num_sig)
+            .unwrap();
+
+        let mut cmp_num_sig = module.make_signature();
+        cmp_num_sig.params.push(AbiParam::new(types::I64));
+        cmp_num_sig.params.push(AbiParam::new(types::I64));
+        cmp_num_sig.params.push(AbiParam::new(types::I32));
+        cmp_num_sig.returns.push(AbiParam::new(types::I8));
+        let cmp_num_id = module
+            .declare_function("rt_cmp_num", Linkage::Import, &cmp_num_sig)
+            .unwrap();
+
         Self {
             module,
             console_log_id,
             retain_id,
             release_id,
             is_truthy_obj_id,
+            number_new_id,
+            add_num_id,
+            sub_num_id,
+            mul_num_id,
+            div_num_id,
+            cmp_num_id,
             scopes: vec![HashMap::new()],
             loop_stack: Vec::new(),
             block_terminated: false
@@ -489,6 +535,14 @@ impl Codegen {
                 self.emit_retain(builder, val);
                 val
             }
+            Expr::Float(n) => {
+                let raw = builder.ins().f64const(*n);
+                let callee = self
+                    .module
+                    .declare_func_in_func(self.number_new_id, builder.func);
+                let call = builder.ins().call(callee, &[raw]);
+                builder.inst_results(call)[0]
+            }
             Expr::Assign { name, value } => {
                 let new_val = self.compile_expr(builder, value);
                 let var = self.resolve_var(name);
@@ -504,32 +558,33 @@ impl Codegen {
 
                 let result = match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
-                        let lhs = self.untag_i32(builder, lhs_tagged);
-                        let rhs = self.untag_i32(builder, rhs_tagged);
-
-                        let result = match op {
-                            BinOp::Add => builder.ins().iadd(lhs, rhs),
-                            BinOp::Sub => builder.ins().isub(lhs, rhs),
-                            BinOp::Mul => builder.ins().imul(lhs, rhs),
-                            BinOp::Div => builder.ins().sdiv(lhs, rhs),
+                        let func_id = match op {
+                            BinOp::Add => self.add_num_id,
+                            BinOp::Sub => self.sub_num_id,
+                            BinOp::Mul => self.mul_num_id,
+                            BinOp::Div => self.div_num_id,
                             _ => unreachable!(),
                         };
-
-                        self.tag_i32(builder, result)
+                        let callee = self.module.declare_func_in_func(func_id, builder.func);
+                        let call = builder.ins().call(callee, &[lhs_tagged, rhs_tagged]);
+                        builder.inst_results(call)[0]
                     }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        let lhs = self.untag_i32(builder, lhs_tagged);
-                        let rhs = self.untag_i32(builder, rhs_tagged);
-
-                        let cc = match op {
-                            BinOp::Lt => IntCC::SignedLessThan,
-                            BinOp::Le => IntCC::SignedLessThanOrEqual,
-                            BinOp::Gt => IntCC::SignedGreaterThan,
-                            BinOp::Ge => IntCC::SignedGreaterThanOrEqual,
+                        let code = match op {
+                            BinOp::Lt => 0,
+                            BinOp::Le => 1,
+                            BinOp::Gt => 2,
+                            BinOp::Ge => 3,
                             _ => unreachable!(),
                         };
-
-                        let cmp = builder.ins().icmp(cc, lhs, rhs);
+                        let code_val = builder.ins().iconst(types::I32, code);
+                        let callee = self
+                            .module
+                            .declare_func_in_func(self.cmp_num_id, builder.func);
+                        let call = builder
+                            .ins()
+                            .call(callee, &[lhs_tagged, rhs_tagged, code_val]);
+                        let cmp = builder.inst_results(call)[0];
                         self.tag_bool(builder, cmp)
                     }
                     BinOp::Eq | BinOp::Ne => {
@@ -625,8 +680,8 @@ impl Codegen {
 
         let status = Command::new("cc")
             .args([
-                "-g",
-                "-DDEBUG_MEM",
+                // "-g",
+                // "-DDEBUG_MEM",
                 "output.o",
                 "runtime/console.c",
                 "runtime/memory.c",

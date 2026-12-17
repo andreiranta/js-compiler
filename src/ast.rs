@@ -52,6 +52,7 @@ pub enum UpdateOp {
 #[derive(Debug)]
 pub enum Expr {
     Int(i32),
+    Float(f64),
     Bool(bool),
     Str(String),
     Ident(String),

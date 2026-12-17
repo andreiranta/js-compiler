@@ -90,15 +90,28 @@ fn deal_with_vars(decl: &VariableDeclarator<'_>) -> crate::parser::Stmt {
     }
 }
 
+fn number_expr(val: f64) -> Expr {
+    let is_neg_zero = val == 0.0 && val.is_sign_negative();
+    if !is_neg_zero
+        && val.fract() == 0.0
+        && val >= i32::MIN as f64
+        && val <= i32::MAX as f64
+    {
+        Expr::Int(val as i32)
+    } else {
+        Expr::Float(val)
+    }
+}
+
 fn deal_with_expr(expr: &Expression) -> Expr {
     match expr {
-        Expression::NumericLiteral(lit) => Expr::Int(lit.value as i32),
+        Expression::NumericLiteral(lit) => number_expr(lit.value),
         Expression::BooleanLiteral(lit) => Expr::Bool(lit.value),
         Expression::UnaryExpression(unary) => {
-            match unary.operator {    
+            match unary.operator {
                 UnaryOperator::UnaryNegation => {
                     if let Expression::NumericLiteral(lit) = &unary.argument {
-                        return Expr::Int(-(lit.value as i32));
+                        return number_expr(-lit.value);
                     }
 
                     return Expr::Binary {
@@ -108,7 +121,7 @@ fn deal_with_expr(expr: &Expression) -> Expr {
                     };
                 }
                 UnaryOperator::LogicalNot => Expr::Not(Box::new(deal_with_expr(&unary.argument))),
-                other => panic!("Unsupported unary expression: {:?}", other)
+                other => panic!("Unsupported unary expression: {:?}", other),
             }
         }
         Expression::ParenthesizedExpression(paren) => deal_with_expr(&paren.expression),
