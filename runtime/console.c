@@ -2,6 +2,7 @@
 //* but in the future, when we'll have a lot more functions, we might have to import that anyways so this will be rewritten in Rust
 #include <stdio.h>
 #include <stdint.h>
+#include "memory.h"
 
 typedef enum {
     PASS_BY_REFERENCE,
@@ -14,6 +15,11 @@ typedef enum {
 #define TAG_BOOL 0x03
 
 void rt_console_log(int64_t value) {
+    // guard temporary 0 placeholder returned by console.log()
+    if (value == 0) {
+        puts("undefined"); // undifined like in js
+        return;
+    }
     //* last bit signifies if we deal with a value or a reference (pointer to the heap)
     //* if it's 1 we have a value (32bit max size), otherwise is 0 (pointers always end with 0 because they are multiple of 8)
     //! rn we only support i32, when we add other tipes, 63bit buffer will decrease so we have more check bits for other types
@@ -36,6 +42,18 @@ void rt_console_log(int64_t value) {
                 break;
         }
     } else {
-        puts((char*)value); // asume a string
+        // asume a string
+        ObjHeader *hdr = (ObjHeader *)(uintptr_t)value;
+        switch (hdr->type) {
+            case OBJ_STRING: {
+                ObjString *str = (ObjString *)hdr;
+                fwrite(str->data, 1, str->length, stdout);
+                putchar('\n');
+                break;
+            }
+            default:
+                fprintf(stderr, "Unknown object type: %u\n", hdr->type);
+                break;
+        }
     }
 }

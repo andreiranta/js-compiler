@@ -13,6 +13,7 @@ use crate::ast::{BinOp, Expr, LogicalOp, Stmt, UpdateOp};
 
 const TAG_I32: i64 = 0x01;
 const TAG_BOOL: i64 = 0x03;
+const OBJ_STRING: u32 = 2;
 
 pub fn compile_to_binary(stmts: &[Stmt], output_path: &str) {
     let mut codegen = Codegen::new();
@@ -23,8 +24,11 @@ pub fn compile_to_binary(stmts: &[Stmt], output_path: &str) {
 struct Codegen {
     module: ObjectModule,
     console_log_id: FuncId,
+    retain_id: FuncId,
+    release_id: FuncId,
+    is_truthy_obj_id: FuncId,
     scopes: Vec<HashMap<String, Option<Variable>>>,
-    loop_stack: Vec<(Block, Block)>,
+    loop_stack: Vec<(Block, Block, usize)>,
     block_terminated: bool,
 }
 
@@ -48,12 +52,60 @@ impl Codegen {
             .declare_function("rt_console_log", Linkage::Import, &log_sig)
             .unwrap();
 
+
+        let mut rc_sig = module.make_signature();
+        rc_sig.params.push(AbiParam::new(types::I64));
+        let retain_id = module
+            .declare_function("rt_retain", Linkage::Import, &rc_sig)
+            .unwrap();
+        let release_id = module
+            .declare_function("rt_release", Linkage::Import, &rc_sig)
+            .unwrap();
+
+        let mut truthy_sig = module.make_signature();
+        truthy_sig.params.push(AbiParam::new(types::I64));
+        truthy_sig.returns.push(AbiParam::new(types::I8));
+        let is_truthy_obj_id = module
+            .declare_function("rt_is_truthy_obj", Linkage::Import, &truthy_sig)
+            .unwrap();
+
         Self {
             module,
             console_log_id,
+            retain_id,
+            release_id,
+            is_truthy_obj_id,
             scopes: vec![HashMap::new()],
             loop_stack: Vec::new(),
             block_terminated: false
+        }
+    }
+
+    fn emit_retain(&mut self, builder: &mut FunctionBuilder, val: Value) {
+        let callee = self
+            .module
+            .declare_func_in_func(self.retain_id, builder.func);
+        builder.ins().call(callee, &[val]);
+    }
+
+    fn emit_release(&mut self, builder: &mut FunctionBuilder, val: Value) {
+        let callee = self
+            .module
+            .declare_func_in_func(self.release_id, builder.func);
+        builder.ins().call(callee, &[val]);
+    }
+
+    fn release_scopes_down_to(&mut self, builder: &mut FunctionBuilder, target_depth: usize) {
+        // Collect first so `self.scopes` isn't borrowed while `emit_release` borrows `self.module`
+        let vars_to_release: Vec<Variable> = self.scopes[target_depth..]
+            .iter()
+            .rev()
+            .flat_map(|scope| scope.values().filter_map(|entry| *entry))
+            .collect();
+
+        for var in vars_to_release {
+            let val = builder.use_var(var);
+            self.emit_release(builder, val);
         }
     }
 
@@ -61,9 +113,17 @@ impl Codegen {
         self.scopes.push(HashMap::new());
     }
 
-    fn exit_scope(&mut self) {
+    fn exit_scope(&mut self, builder: &mut FunctionBuilder) {
         assert!(self.scopes.len() > 1, "Cannot pop the root scope");
-        self.scopes.pop();
+        let scope = self.scopes.pop().unwrap();
+        if !self.block_terminated {
+            let vars_to_release: Vec<Variable> =
+                scope.values().filter_map(|entry| *entry).collect();
+            for var in vars_to_release {
+                let val = builder.use_var(var);
+                self.emit_release(builder, val);
+            }
+        }
     }
 
     fn hoist_declarations(&mut self, stmts: &[Stmt]) {
@@ -94,9 +154,37 @@ impl Codegen {
         panic!("Compile error: Undefined variable '{name}'");
     }
 
-    fn is_truthy(&self, builder: &mut FunctionBuilder, val: Value) -> Value {
+    fn is_truthy(&mut self, builder: &mut FunctionBuilder, val: Value) -> Value {
+        let is_prim = builder.ins().band_imm_s(val, 1);
+        let is_prim_bool = builder.ins().icmp_imm_s(IntCC::NotEqual, is_prim, 0);
+
+        let prim_block = builder.create_block();
+        let obj_block = builder.create_block();
+        let merge_block = builder.create_block();
+        builder.append_block_param(merge_block, types::I8);
+
+        builder
+            .ins()
+            .brif(is_prim_bool, prim_block, &[], obj_block, &[]);
+
+        builder.seal_block(prim_block);
+        builder.switch_to_block(prim_block);
         let payload = builder.ins().band_imm_s(val, !0xFF);
-        builder.ins().icmp_imm_s(IntCC::NotEqual, payload, 0)
+        let prim_truthy = builder.ins().icmp_imm_s(IntCC::NotEqual, payload, 0);
+        builder.ins().jump(merge_block, &[prim_truthy.into()]);
+
+        builder.seal_block(obj_block);
+        builder.switch_to_block(obj_block);
+        let callee = self
+            .module
+            .declare_func_in_func(self.is_truthy_obj_id, builder.func);
+        let call = builder.ins().call(callee, &[val]);
+        let obj_truthy = builder.inst_results(call)[0];
+        builder.ins().jump(merge_block, &[obj_truthy.into()]);
+
+        builder.seal_block(merge_block);
+        builder.switch_to_block(merge_block);
+        builder.block_params(merge_block)[0]
     }
 
     fn compile_main(&mut self, stmts: &[Stmt]) {
@@ -121,6 +209,10 @@ impl Codegen {
             self.compile_stmt(&mut builder, stmt);
         }
 
+        if !self.block_terminated {
+            self.release_scopes_down_to(&mut builder, 0);
+        }
+
         let zero = builder.ins().iconst(types::I32, 0);
         builder.ins().return_(&[zero]);
 
@@ -129,9 +221,12 @@ impl Codegen {
     }
 
     fn compile_stmt(&mut self, builder: &mut FunctionBuilder, stmt: &Stmt) {
+        if self.block_terminated { return; }
+
         match stmt {
             Stmt::Expr(expr) => {
-                self.compile_expr(builder, expr);
+                let val = self.compile_expr(builder, expr);
+                self.emit_release(builder, val);
             },
             Stmt::Let { name, value } => {
                 let val = self.compile_expr(builder, value);
@@ -145,7 +240,8 @@ impl Codegen {
                 for inner in stmts {
                     self.compile_stmt(builder, inner);
                 }
-                self.exit_scope();
+
+                self.exit_scope(builder);
             }
             Stmt::If {
                 cond,
@@ -154,6 +250,7 @@ impl Codegen {
             } => {
                 let cond_val = self.compile_expr(builder, cond);
                 let truthy = self.is_truthy(builder, cond_val);
+                self.emit_release(builder, cond_val);
 
                 let then_block = builder.create_block();
                 let merge_block = builder.create_block();
@@ -212,6 +309,8 @@ impl Codegen {
                 self.block_terminated = false;
                 let cond_val = self.compile_expr(builder, cond);
                 let truthy = self.is_truthy(builder, cond_val);
+                self.emit_release(builder, cond_val);
+                
                 builder
                     .ins()
                     .brif(truthy, body_block, &[], exit_block, &[]);
@@ -220,7 +319,9 @@ impl Codegen {
                 builder.seal_block(body_block);
                 builder.switch_to_block(body_block);
                 self.block_terminated = false;
-                self.loop_stack.push((header_block, exit_block));
+                let body_scope_depth = self.scopes.len();
+
+                self.loop_stack.push((header_block, exit_block, body_scope_depth));
                 self.compile_stmt(builder, body);
                 self.loop_stack.pop();
 
@@ -260,6 +361,7 @@ impl Codegen {
                 if let Some(cond_expr) = cond {
                     let cond_val = self.compile_expr(builder, cond_expr);
                     let truthy = self.is_truthy(builder, cond_val);
+                    self.emit_release(builder, cond_val);
                     builder
                         .ins()
                         .brif(truthy, body_block, &[], exit_block, &[]);
@@ -271,7 +373,11 @@ impl Codegen {
                 builder.seal_block(body_block);
                 builder.switch_to_block(body_block);
                 self.block_terminated = false;
-                self.loop_stack.push((update_block, exit_block));
+
+                let body_scope_depth = self.scopes.len();
+                self.loop_stack
+                    .push((update_block, exit_block, body_scope_depth));
+
                 self.compile_stmt(builder, body);
                 self.loop_stack.pop();
 
@@ -284,7 +390,8 @@ impl Codegen {
                 builder.switch_to_block(update_block);
                 self.block_terminated = false;
                 if let Some(update_expr) = update {
-                    self.compile_expr(builder, update_expr);
+                    let update_val = self.compile_expr(builder, update_expr);
+                    self.emit_release(builder, update_val);
                 }
                 builder.ins().jump(header_block, &[]);
 
@@ -293,21 +400,23 @@ impl Codegen {
                 builder.seal_block(exit_block);
                 builder.switch_to_block(exit_block);
                 self.block_terminated = false;
-                self.exit_scope();
+                self.exit_scope(builder);
             }
             Stmt::Break => {
-                let &(_, break_target) = self
+                let &(_, break_target, body_scope_depth) = self
                     .loop_stack
                     .last()
                     .expect("SyntaxError: Illegal break statement outside of loop");
+                self.release_scopes_down_to(builder, body_scope_depth);
                 builder.ins().jump(break_target, &[]);
                 self.block_terminated = true;
             }
             Stmt::Continue => {
-                let &(continue_target, _) = self
+                let &(continue_target, _, body_scope_depth) = self
                     .loop_stack
                     .last()
                     .expect("SyntaxError: Illegal continue statement outside of loop");
+                self.release_scopes_down_to(builder, body_scope_depth);
                 builder.ins().jump(continue_target, &[]);
                 self.block_terminated = true;
             }
@@ -331,10 +440,10 @@ impl Codegen {
         builder.ins().bor_imm_s(shifted, TAG_BOOL)
     }
 
-    fn untag_bool(&self, builder: &mut FunctionBuilder, val: Value) -> Value {
-        let shifted = builder.ins().ushr_imm_s(val, 32);
-        builder.ins().ireduce(types::I8, shifted)
-    }
+    // fn untag_bool(&self, builder: &mut FunctionBuilder, val: Value) -> Value {
+    //     let shifted = builder.ins().ushr_imm_s(val, 32);
+    //     builder.ins().ireduce(types::I8, shifted)
+    // }
 
     fn compile_expr(&mut self, builder: &mut FunctionBuilder, expr: &Expr) -> Value {
         match expr {
@@ -348,15 +457,25 @@ impl Codegen {
             }
             Expr::Not(inner) => {
                 let val = self.compile_expr(builder, inner);
-                let raw = self.untag_bool(builder, val);
-                let inverted = builder.ins().bxor_imm_s(raw, 1);
+                let truthy = self.is_truthy(builder, val);
+                self.emit_release(builder, val);
+                let inverted = builder.ins().bxor_imm_s(truthy, 1);
                 self.tag_bool(builder, inverted)
             }
             Expr::Str(text) => {
+                let bytes = text.as_bytes();
+                let len = u32::try_from(bytes.len()).expect("String literal exceeds u32::MAX");
+                let mut raw = Vec::with_capacity(16 + bytes.len() + 1);
+                raw.extend_from_slice(&u32::MAX.to_ne_bytes());
+                raw.extend_from_slice(&OBJ_STRING.to_ne_bytes());
+                raw.extend_from_slice(&len.to_ne_bytes());
+                raw.extend_from_slice(&0u32.to_ne_bytes());
+                raw.extend_from_slice(bytes);
+                raw.push(0);
+
                 let mut data_desc = DataDescription::new();
                 data_desc.set_align(8);
-                let c_string = format!("{text}\0");
-                data_desc.define(c_string.into_bytes().into_boxed_slice());
+                data_desc.define(raw.into_boxed_slice());
 
                 let data_id = self.module.declare_anonymous_data(false, false).unwrap();
                 self.module.define_data(data_id, &data_desc).unwrap();
@@ -366,19 +485,24 @@ impl Codegen {
             }
             Expr::Ident(name) => {
                 let var = self.resolve_var(name);
-                builder.use_var(var)
+                let val = builder.use_var(var);
+                self.emit_retain(builder, val);
+                val
             }
             Expr::Assign { name, value } => {
-                let val = self.compile_expr(builder, value);
+                let new_val = self.compile_expr(builder, value);
                 let var = self.resolve_var(name);
-                builder.def_var(var, val);
-                val
+                let old_val = builder.use_var(var);
+                self.emit_retain(builder, new_val);
+                self.emit_release(builder, old_val);
+                builder.def_var(var, new_val);
+                new_val
             }
             Expr::Binary { left, op, right } => {
                 let lhs_tagged = self.compile_expr(builder, left);
                 let rhs_tagged = self.compile_expr(builder, right);
 
-                match op {
+                let result = match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
                         let lhs = self.untag_i32(builder, lhs_tagged);
                         let rhs = self.untag_i32(builder, rhs_tagged);
@@ -418,7 +542,11 @@ impl Codegen {
                         let cmp = builder.ins().icmp(cc, lhs_tagged, rhs_tagged);
                         self.tag_bool(builder, cmp)
                     }
-                }
+                };
+
+                self.emit_release(builder, lhs_tagged);
+                self.emit_release(builder, rhs_tagged);
+                result
             }
             Expr::ConsoleLog(arg) => {
                 let val = self.compile_expr(builder, arg);
@@ -426,6 +554,8 @@ impl Codegen {
                     .module
                     .declare_func_in_func(self.console_log_id, builder.func);
                 builder.ins().call(log_callee, &[val]);
+
+                self.emit_release(builder, val);
 
                 builder.ins().iconst(types::I64, 0)
             }
@@ -454,6 +584,9 @@ impl Codegen {
 
                 builder.seal_block(rhs_block);
                 builder.switch_to_block(rhs_block);
+                
+                self.emit_release(builder, lhs_val);
+
                 let rhs_val = self.compile_expr(builder, right);
                 builder.ins().jump(merge_block, &[rhs_val.into()]);
 
@@ -476,6 +609,8 @@ impl Codegen {
                 builder.def_var(var, new_tagged);
 
                 if *prefix {
+                    self.emit_release(builder, old_tagged);
+                    self.emit_retain(builder, new_tagged);
                     new_tagged
                 } else {
                     old_tagged
@@ -489,7 +624,15 @@ impl Codegen {
         fs::write("output.o", obj_bytes).unwrap();
 
         let status = Command::new("cc")
-            .args(["output.o", "runtime/console.c", "-o", output_path])
+            .args([
+                "-g",
+                "-DDEBUG_MEM",
+                "output.o",
+                "runtime/console.c",
+                "runtime/memory.c",
+                "-o",
+                output_path
+            ])
             .status()
             .unwrap();
         assert!(status.success());
