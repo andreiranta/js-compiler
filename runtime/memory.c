@@ -194,3 +194,60 @@ int8_t rt_cmp_num(int64_t lhs, int64_t rhs, int32_t op) {
         default: return 0;
     }
 }
+
+static int is_object_ptr(int64_t val) {
+    return val != 0 && (val & 1) == 0;
+}
+
+static int is_i32(int64_t val) {
+    return (val & 1) == 1 && (uint8_t)(val & 0xFF) == 0x01;
+}
+
+static int is_number(int64_t val) {
+    if (is_i32(val)) {
+        return 1;
+    }
+    if (is_object_ptr(val)) {
+        ObjHeader *hdr = (ObjHeader *)(uintptr_t)val;
+        return hdr->type == OBJ_HEAP_NUMBER;
+    }
+    return 0;
+}
+
+int8_t rt_strict_eq(int64_t lhs, int64_t rhs) {
+    // Fast path for identical tags or pointers (still reject NaN === NaN)
+    if (lhs == rhs) {
+        if (is_object_ptr(lhs)) {
+            ObjHeader *hdr = (ObjHeader *)(uintptr_t)lhs;
+            if (hdr->type == OBJ_HEAP_NUMBER) {
+                double v = ((ObjHeapNumber *)hdr)->value;
+                return v == v ? 1 : 0;
+            }
+        }
+        return 1;
+    }
+
+    // Covers i32 vs ObjHeapNumber, ObjHeapNumber vs ObjHeapNumber, and 0 === -0
+    if (is_number(lhs) && is_number(rhs)) {
+        return to_double(lhs) == to_double(rhs) ? 1 : 0;
+    }
+
+    // Strings compare by byte length and UTF-8 bytes (handles embedded '\0')
+    if (is_object_ptr(lhs) && is_object_ptr(rhs)) {
+        ObjHeader *lhdr = (ObjHeader *)(uintptr_t)lhs;
+        ObjHeader *rhdr = (ObjHeader *)(uintptr_t)rhs;
+        if (lhdr->type == OBJ_STRING && rhdr->type == OBJ_STRING) {
+            ObjString *ls = (ObjString *)lhdr;
+            ObjString *rs = (ObjString *)rhdr;
+            if (ls->length != rs->length) {
+                return 0;
+            }
+            if (ls->length == 0) {
+                return 1;
+            }
+            return memcmp(ls->data, rs->data, ls->length) == 0 ? 1 : 0;
+        }
+    }
+
+    return 0;
+}

@@ -50,4 +50,6 @@ int64_t rt_mul_num(int64_t lhs, int64_t rhs);
 int64_t rt_div_num(int64_t lhs, int64_t rhs);
 int8_t  rt_cmp_num(int64_t lhs, int64_t rhs, int32_t op);
 
+int8_t rt_strict_eq(int64_t lhs, int64_t rhs);
+
 #endif

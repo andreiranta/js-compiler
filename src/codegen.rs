@@ -35,7 +35,8 @@ struct Codegen {
     sub_num_id: FuncId,
     mul_num_id: FuncId,
     div_num_id: FuncId,
-    cmp_num_id: FuncId
+    cmp_num_id: FuncId,
+    strict_eq_id: FuncId
 }
 
 impl Codegen {
@@ -109,6 +110,14 @@ impl Codegen {
             .declare_function("rt_cmp_num", Linkage::Import, &cmp_num_sig)
             .unwrap();
 
+        let mut eq_sig = module.make_signature();
+        eq_sig.params.push(AbiParam::new(types::I64));
+        eq_sig.params.push(AbiParam::new(types::I64));
+        eq_sig.returns.push(AbiParam::new(types::I8));
+        let strict_eq_id = module
+            .declare_function("rt_strict_eq", Linkage::Import, &eq_sig)
+            .unwrap();
+
         Self {
             module,
             console_log_id,
@@ -123,7 +132,8 @@ impl Codegen {
             cmp_num_id,
             scopes: vec![HashMap::new()],
             loop_stack: Vec::new(),
-            block_terminated: false
+            block_terminated: false,
+            strict_eq_id
         }
     }
 
@@ -475,10 +485,10 @@ impl Codegen {
         builder.ins().bor_imm_s(shifted, TAG_I32)
     }
 
-    fn untag_i32(&self, builder: &mut FunctionBuilder, val: Value) -> Value {
-        let shifted = builder.ins().ushr_imm_s(val, 32);
-        builder.ins().ireduce(types::I32, shifted)
-    }
+    // fn untag_i32(&self, builder: &mut FunctionBuilder, val: Value) -> Value {
+    //     let shifted = builder.ins().ushr_imm_s(val, 32);
+    //     builder.ins().ireduce(types::I32, shifted)
+    // }
 
     fn tag_bool(&self, builder: &mut FunctionBuilder, b: Value) -> Value {
         let extended = builder.ins().uextend(types::I64, b);
@@ -588,14 +598,17 @@ impl Codegen {
                         self.tag_bool(builder, cmp)
                     }
                     BinOp::Eq | BinOp::Ne => {
-                        let cc = match op {
-                            BinOp::Eq => IntCC::Equal,
-                            BinOp::Ne => IntCC::NotEqual,
+                        let callee = self
+                            .module
+                            .declare_func_in_func(self.strict_eq_id, builder.func);
+                        let call = builder.ins().call(callee, &[lhs_tagged, rhs_tagged]);
+                        let eq = builder.inst_results(call)[0];
+                        let result_bool = match op {
+                            BinOp::Eq => eq,
+                            BinOp::Ne => builder.ins().bxor_imm_s(eq, 1),
                             _ => unreachable!(),
                         };
-
-                        let cmp = builder.ins().icmp(cc, lhs_tagged, rhs_tagged);
-                        self.tag_bool(builder, cmp)
+                        self.tag_bool(builder, result_bool)
                     }
                 };
 
@@ -652,20 +665,22 @@ impl Codegen {
             Expr::Update { name, op, prefix } => {
                 let var = self.resolve_var(name);
                 let old_tagged = builder.use_var(var);
-                let old_raw = self.untag_i32(builder, old_tagged);
-                let one = builder.ins().iconst(types::I32, 1);
+                let one_raw = builder.ins().iconst(types::I32, 1);
+                let one_tagged = self.tag_i32(builder, one_raw);
 
-                let new_raw = match op {
-                    UpdateOp::Inc => builder.ins().iadd(old_raw, one),
-                    UpdateOp::Dec => builder.ins().isub(old_raw, one),
+                let func_id = match op {
+                    UpdateOp::Inc => self.add_num_id,
+                    UpdateOp::Dec => self.sub_num_id,
                 };
-                let new_tagged = self.tag_i32(builder, new_raw);
+                let callee = self.module.declare_func_in_func(func_id, builder.func);
+                let call = builder.ins().call(callee, &[old_tagged, one_tagged]);
+                let new_tagged = builder.inst_results(call)[0];
 
                 builder.def_var(var, new_tagged);
 
                 if *prefix {
-                    self.emit_release(builder, old_tagged);
                     self.emit_retain(builder, new_tagged);
+                    self.emit_release(builder, old_tagged);
                     new_tagged
                 } else {
                     old_tagged
