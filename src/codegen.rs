@@ -3,7 +3,7 @@ use std::fs;
 use std::process::Command;
 
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{AbiParam, Block, InstBuilder, Value, types};
+use cranelift_codegen::ir::{AbiParam, Block, FuncRef, InstBuilder, Value, types};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, FuncId, Linkage, Module};
@@ -138,18 +138,45 @@ impl Codegen {
         }
     }
 
+    // we move the check outside the rt_retain/rt_release functions to avoid the c function call overhead for primitives
+    fn emit_rc_fast(
+        builder: &mut FunctionBuilder,
+        rc_func: FuncRef,
+        val: Value,
+    ) {
+        let call_bb = builder.create_block();
+        let cont_bb = builder.create_block();
+        builder.set_cold_block(call_bb);
+
+        // Skip RC if `val == 0` or low bit is 1 (inline primitive tag).
+        let is_zero = builder.ins().icmp_imm_s(IntCC::Equal, val, 0);
+        let low_bit = builder.ins().band_imm_s(val, 1);
+        let is_prim = builder.ins().icmp_imm_s(IntCC::NotEqual, low_bit, 0);
+        let skip = builder.ins().bor(is_zero, is_prim);
+
+        builder.ins().brif(skip, cont_bb, &[], call_bb, &[]);
+
+        builder.seal_block(call_bb);
+        builder.switch_to_block(call_bb);
+        builder.ins().call(rc_func, &[val]);
+        builder.ins().jump(cont_bb, &[]);
+
+        builder.seal_block(cont_bb);
+        builder.switch_to_block(cont_bb);
+    }
+
     fn emit_retain(&mut self, builder: &mut FunctionBuilder, val: Value) {
-        let callee = self
+        let rt_retain = self
             .module
             .declare_func_in_func(self.retain_id, builder.func);
-        builder.ins().call(callee, &[val]);
+        Self::emit_rc_fast(builder, rt_retain, val);
     }
 
     fn emit_release(&mut self, builder: &mut FunctionBuilder, val: Value) {
-        let callee = self
+        let rt_release = self
             .module
             .declare_func_in_func(self.release_id, builder.func);
-        builder.ins().call(callee, &[val]);
+        Self::emit_rc_fast(builder, rt_release, val);
     }
 
     fn release_scopes_down_to(&mut self, builder: &mut FunctionBuilder, target_depth: usize) {
