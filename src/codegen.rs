@@ -44,6 +44,7 @@ impl Codegen {
         let mut flags = settings::builder();
         flags.set("use_colocated_libcalls", "false").unwrap();
         flags.set("is_pic", "true").unwrap();
+        flags.set("opt_level", "speed").unwrap();
 
         let isa = cranelift_native::builder()
             .unwrap()
@@ -697,6 +698,7 @@ impl Codegen {
             .args([
                 // "-g",
                 // "-DDEBUG_MEM",
+                "-O2",
                 "output.o",
                 "runtime/console.c",
                 "runtime/memory.c",
