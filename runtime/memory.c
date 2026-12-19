@@ -14,11 +14,14 @@ _Static_assert(offsetof(ObjHeapNumber, value) == 8, "ObjHeapNumber.value must be
 
 static uint64_t live_allocs = 0;
 
+static int is_object_ptr(int64_t val) {
+    return val != 0 && (val & 1) == 0;
+}
+
 static int is_heap_object(int64_t val) {
     // val == 0 guards the temporary placeholder returned by console.log()
     // (bit 0 == 1) means inline primitive (i32, bool, etc.)
-    // printf("is_heap_object: val=%lb\n", val);
-    if (val == 0 || (val & 1) != 0) {
+    if (!is_object_ptr(val)) {
         return 0;
     }
     ObjHeader *hdr = (ObjHeader *)(uintptr_t)val;
@@ -107,7 +110,6 @@ int64_t rt_string_new(const char *bytes, uint32_t length) {
         memcpy(str->data, bytes, length);
     }
     str->data[length] = '\0';
-    printf("rt_string_new: str=%p len=%u data='%s'\n", (void *)str, length, str->data);
 
     live_allocs++;
 #ifdef DEBUG_MEM
@@ -138,7 +140,7 @@ int64_t rt_number_new(double value) {
 
 static double to_double(int64_t val) {
     if ((val & 1) == 1) {
-        if ((uint8_t)(val & 0xFF) == 0x01) { // TAG_I32
+        if ((uint8_t)(val & TAG_MASK) == TAG_I32) {
             return (double)(int32_t)((uint64_t)val >> 32);
         }
         fprintf(stderr, "TypeError: expected number\n");
@@ -156,31 +158,31 @@ static double to_double(int64_t val) {
     exit(1);
 }
 
-static int64_t box_result(double res) {
+int64_t rt_box_number(double res) {
     // Keep exact i32 results unboxed (preserving -0.0 as a heap double)
     if (!isnan(res) && !isinf(res) && res >= (double)INT32_MIN && res <= (double)INT32_MAX) {
         int32_t i = (int32_t)res;
         if ((double)i == res && !(i == 0 && signbit(res))) {
-            return (int64_t)(((uint64_t)(uint32_t)i << 32) | 0x01);
+            return (int64_t)(((uint64_t)(uint32_t)i << 32) | TAG_I32);
         }
     }
     return rt_number_new(res);
 }
 
 int64_t rt_add_num(int64_t lhs, int64_t rhs) {
-    return box_result(to_double(lhs) + to_double(rhs));
+    return rt_box_number(to_double(lhs) + to_double(rhs));
 }
 
 int64_t rt_sub_num(int64_t lhs, int64_t rhs) {
-    return box_result(to_double(lhs) - to_double(rhs));
+    return rt_box_number(to_double(lhs) - to_double(rhs));
 }
 
 int64_t rt_mul_num(int64_t lhs, int64_t rhs) {
-    return box_result(to_double(lhs) * to_double(rhs));
+    return rt_box_number(to_double(lhs) * to_double(rhs));
 }
 
 int64_t rt_div_num(int64_t lhs, int64_t rhs) {
-    return box_result(to_double(lhs) / to_double(rhs));
+    return rt_box_number(to_double(lhs) / to_double(rhs));
 }
 
 int8_t rt_cmp_num(int64_t lhs, int64_t rhs, int32_t op) {
@@ -195,12 +197,8 @@ int8_t rt_cmp_num(int64_t lhs, int64_t rhs, int32_t op) {
     }
 }
 
-static int is_object_ptr(int64_t val) {
-    return val != 0 && (val & 1) == 0;
-}
-
 static int is_i32(int64_t val) {
-    return (val & 1) == 1 && (uint8_t)(val & 0xFF) == 0x01;
+    return (val & 1) == 1 && (uint8_t)(val & TAG_MASK) == TAG_I32;
 }
 
 static int is_number(int64_t val) {

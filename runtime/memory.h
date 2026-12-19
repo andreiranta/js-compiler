@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+#include "tags.h"
+
 #define STATIC_REFCOUNT UINT32_MAX
 
 // stuff defined on the heap
@@ -43,6 +45,7 @@ int8_t rt_is_truthy_obj(int64_t val);
 int64_t rt_string_new(const char *bytes, uint32_t length);
 
 int64_t rt_number_new(double value);
+int64_t rt_box_number(double value);
 // arithmetic operations for f64
 int64_t rt_add_num(int64_t lhs, int64_t rhs);
 int64_t rt_sub_num(int64_t lhs, int64_t rhs);

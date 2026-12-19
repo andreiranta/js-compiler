@@ -4,16 +4,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include "memory.h"
-
-typedef enum {
-    PASS_BY_REFERENCE,
-    PASS_BY_VALUE
-} PassMode;
-
-#define TAG_MASK 0xFF // 8 bits for the tag (type information).
-//! we have to use odd numbers because only references are allowed to end with 0
-#define TAG_I32 0x01
-#define TAG_BOOL 0x03
+#include "tags.h"
 
 void rt_print_f64(double v) {
     if (isnan(v)) {
@@ -55,14 +46,13 @@ void rt_console_log(int64_t value) {
                 break;
         }
     } else {
-        // asume a string
         ObjHeader *hdr = (ObjHeader *)(uintptr_t)value;
         switch (hdr->type) {
             case OBJ_HEAP_NUMBER: {
                 double num = ((ObjHeapNumber *)hdr)->value;
                 // this diverges from js standard implementation, as valus such as 0.300..004 are rounded. When switching the runtime to Rust
                 // it should hopefully be automatically fixed
-                printf("%.15g\n", num);
+                rt_print_f64(num);
                 break;
             }
             case OBJ_STRING: {

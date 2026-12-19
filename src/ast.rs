@@ -1,8 +1,11 @@
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BindingId(pub usize);
+
 #[derive(Debug)]
 pub enum Stmt {
     Expr(Expr),
-    Let { name: String, value: Expr },
+    Let { id: BindingId, name: String, value: Expr },
     Block(Vec<Stmt>),
     If {
         cond: Expr,

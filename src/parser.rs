@@ -1,9 +1,9 @@
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression, ForStatementInit, LogicalOperator, SimpleAssignmentTarget, Statement, UnaryOperator, UpdateOperator, VariableDeclarator};
+use oxc_ast::ast::{AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression, ForStatementInit, LogicalOperator, SimpleAssignmentTarget, Statement, UnaryOperator, UpdateOperator, VariableDeclaration};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
-use crate::ast::{BinOp, Expr, LogicalOp, Stmt, UpdateOp};
+use crate::ast::{BinOp, BindingId, Expr, LogicalOp, Stmt, UpdateOp};
 
 pub fn parse(source: &str) -> Vec<Stmt> {
     let allocator = Allocator::default();
@@ -13,36 +13,48 @@ pub fn parse(source: &str) -> Vec<Stmt> {
         panic!("Syntax errors: {:?}", parsed.diagnostics);
     }
 
-    parsed.program.body.iter().map(deal_with_stmt).collect()
+    let mut next_binding_id = 0;
+    parsed
+        .program
+        .body
+        .iter()
+        .map(|stmt| deal_with_stmt(stmt, &mut next_binding_id))
+        .collect()
 }
 
-fn deal_with_stmt(stmt: &Statement) -> Stmt {
+fn deal_with_stmt(stmt: &Statement, next_binding_id: &mut usize) -> Stmt {
     match stmt {
         Statement::ExpressionStatement(expr_stmt) => {
             Stmt::Expr(deal_with_expr(&expr_stmt.expression))
         }
         Statement::VariableDeclaration(decl) => {
-            deal_with_vars(&decl.declarations[0])
+            deal_with_vars(decl, next_binding_id)
         }
         Statement::BlockStatement(block) => {
-            Stmt::Block(block.body.iter().map(deal_with_stmt).collect())
+            Stmt::Block(
+                block
+                    .body
+                    .iter()
+                    .map(|stmt| deal_with_stmt(stmt, next_binding_id))
+                    .collect(),
+            )
         }
         Statement::IfStatement(if_stmt) => Stmt::If {
             cond: deal_with_expr(&if_stmt.test),
-            then_branch: Box::new(deal_with_stmt(&if_stmt.consequent)),
+            then_branch: Box::new(deal_with_stmt(&if_stmt.consequent, next_binding_id)),
             else_branch: if_stmt
                 .alternate
                 .as_ref()
-                .map(|alt| Box::new(deal_with_stmt(alt))),
+                .map(|alt| Box::new(deal_with_stmt(alt, next_binding_id))),
         },
         Statement::WhileStatement(while_stmt) => Stmt::While {
             cond: deal_with_expr(&while_stmt.test),
-            body: Box::new(deal_with_stmt(&while_stmt.body)),
+            body: Box::new(deal_with_stmt(&while_stmt.body, next_binding_id)),
         },
         Statement::ForStatement(for_stmt) => {
             let init = for_stmt.init.as_ref().map(|init| match init {
                 ForStatementInit::VariableDeclaration(decl) => {
-                    Box::new(deal_with_vars(&decl.declarations[0]))
+                    Box::new(deal_with_vars(decl, next_binding_id))
                 }
                 other => {
                     let expr = other
@@ -56,7 +68,7 @@ fn deal_with_stmt(stmt: &Statement) -> Stmt {
                 init,
                 cond: for_stmt.test.as_ref().map(deal_with_expr),
                 update: for_stmt.update.as_ref().map(deal_with_expr),
-                body: Box::new(deal_with_stmt(&for_stmt.body)),
+                body: Box::new(deal_with_stmt(&for_stmt.body, next_binding_id)),
             }
         }
         Statement::BreakStatement(break_stmt) => {
@@ -75,16 +87,27 @@ fn deal_with_stmt(stmt: &Statement) -> Stmt {
     }
 }
 
-fn deal_with_vars(decl: &VariableDeclarator<'_>) -> crate::parser::Stmt {
-    let BindingPattern::BindingIdentifier(ident) = &decl.id else {
+fn deal_with_vars(decl: &VariableDeclaration<'_>, next_binding_id: &mut usize) -> Stmt {
+    if decl.declarations.len() != 1 {
+        panic!(
+            "Only one variable declarator per declaration is supported, found {}",
+            decl.declarations.len()
+        );
+    }
+
+    let declarator = &decl.declarations[0];
+    let BindingPattern::BindingIdentifier(ident) = &declarator.id else {
         panic!("Only simple variable names are supported");
     };
-    let init = decl
+    let init = declarator
         .init
         .as_ref()
         .expect("Variables must have an initial value");
+    let id = BindingId(*next_binding_id);
+    *next_binding_id += 1;
 
     Stmt::Let {
+        id,
         name: ident.name.to_string(),
         value: deal_with_expr(init)
     }
@@ -166,6 +189,9 @@ fn deal_with_expr(expr: &Expression) -> Expr {
             if let Expression::StaticMemberExpression(member) = &call.callee {
                 if let Expression::Identifier(obj) = &member.object {
                     if obj.name == "console" && member.property.name == "log" {
+                        if call.arguments.is_empty() {
+                            panic!("console.log requires at least one argument");
+                        }
                         let arg = call.arguments[0]
                             .as_expression()
                             .expect("console.log requires an argument");

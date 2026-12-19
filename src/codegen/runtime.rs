@@ -1,0 +1,268 @@
+use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{AbiParam, FuncRef, InstBuilder, Value, types};
+use cranelift_frontend::FunctionBuilder;
+use cranelift_module::{FuncId, Linkage, Module};
+use cranelift_object::ObjectModule;
+
+use crate::ast::BinOp;
+
+use super::Codegen;
+use super::expr::Val;
+
+// Mirrors runtime/tags.h and runtime/memory.h.
+pub(super) const TAG_MASK: i64 = 0xFF;
+pub(super) const TAG_I32: i64 = 0x01;
+pub(super) const TAG_BOOL: i64 = 0x03;
+pub(super) const OBJ_STRING: u32 = 2;
+
+pub(super) struct RuntimeFuncs {
+    pub(super) console_log_id: FuncId,
+    pub(super) print_f64_id: FuncId,
+    pub(super) retain_id: FuncId,
+    pub(super) release_id: FuncId,
+    pub(super) is_truthy_obj_id: FuncId,
+    pub(super) box_number_id: FuncId,
+    pub(super) add_num_id: FuncId,
+    pub(super) sub_num_id: FuncId,
+    pub(super) mul_num_id: FuncId,
+    pub(super) div_num_id: FuncId,
+    pub(super) cmp_num_id: FuncId,
+    pub(super) strict_eq_id: FuncId,
+}
+
+impl RuntimeFuncs {
+    pub(super) fn declare(module: &mut ObjectModule) -> Self {
+        let mut log_sig = module.make_signature();
+        log_sig.params.push(AbiParam::new(types::I64));
+        let console_log_id = module
+            .declare_function("rt_console_log", Linkage::Import, &log_sig)
+            .unwrap();
+
+        let mut rc_sig = module.make_signature();
+        rc_sig.params.push(AbiParam::new(types::I64));
+        let retain_id = module
+            .declare_function("rt_retain", Linkage::Import, &rc_sig)
+            .unwrap();
+        let release_id = module
+            .declare_function("rt_release", Linkage::Import, &rc_sig)
+            .unwrap();
+
+        let mut truthy_sig = module.make_signature();
+        truthy_sig.params.push(AbiParam::new(types::I64));
+        truthy_sig.returns.push(AbiParam::new(types::I8));
+        let is_truthy_obj_id = module
+            .declare_function("rt_is_truthy_obj", Linkage::Import, &truthy_sig)
+            .unwrap();
+
+        let mut box_number_sig = module.make_signature();
+        box_number_sig.params.push(AbiParam::new(types::F64));
+        box_number_sig.returns.push(AbiParam::new(types::I64));
+        let box_number_id = module
+            .declare_function("rt_box_number", Linkage::Import, &box_number_sig)
+            .unwrap();
+
+        let mut bin_num_sig = module.make_signature();
+        bin_num_sig.params.push(AbiParam::new(types::I64));
+        bin_num_sig.params.push(AbiParam::new(types::I64));
+        bin_num_sig.returns.push(AbiParam::new(types::I64));
+
+        let add_num_id = module
+            .declare_function("rt_add_num", Linkage::Import, &bin_num_sig)
+            .unwrap();
+        let sub_num_id = module
+            .declare_function("rt_sub_num", Linkage::Import, &bin_num_sig)
+            .unwrap();
+        let mul_num_id = module
+            .declare_function("rt_mul_num", Linkage::Import, &bin_num_sig)
+            .unwrap();
+        let div_num_id = module
+            .declare_function("rt_div_num", Linkage::Import, &bin_num_sig)
+            .unwrap();
+
+        let mut cmp_num_sig = module.make_signature();
+        cmp_num_sig.params.push(AbiParam::new(types::I64));
+        cmp_num_sig.params.push(AbiParam::new(types::I64));
+        cmp_num_sig.params.push(AbiParam::new(types::I32));
+        cmp_num_sig.returns.push(AbiParam::new(types::I8));
+        let cmp_num_id = module
+            .declare_function("rt_cmp_num", Linkage::Import, &cmp_num_sig)
+            .unwrap();
+
+        let mut eq_sig = module.make_signature();
+        eq_sig.params.push(AbiParam::new(types::I64));
+        eq_sig.params.push(AbiParam::new(types::I64));
+        eq_sig.returns.push(AbiParam::new(types::I8));
+        let strict_eq_id = module
+            .declare_function("rt_strict_eq", Linkage::Import, &eq_sig)
+            .unwrap();
+
+        let mut print_f64_sig = module.make_signature();
+        print_f64_sig.params.push(AbiParam::new(types::F64));
+        let print_f64_id = module
+            .declare_function("rt_print_f64", Linkage::Import, &print_f64_sig)
+            .unwrap();
+
+        Self {
+            console_log_id,
+            print_f64_id,
+            retain_id,
+            release_id,
+            is_truthy_obj_id,
+            box_number_id,
+            add_num_id,
+            sub_num_id,
+            mul_num_id,
+            div_num_id,
+            cmp_num_id,
+            strict_eq_id,
+        }
+    }
+}
+
+impl Codegen {
+    // we move the check outside the rt_retain/rt_release functions to avoid the c function call overhead for primitives
+    fn emit_rc_fast(
+        builder: &mut FunctionBuilder,
+        rc_func: FuncRef,
+        val: Value,
+    ) {
+        let call_bb = builder.create_block();
+        let cont_bb = builder.create_block();
+        builder.set_cold_block(call_bb);
+
+        // Skip RC if `val == 0` or low bit is 1 (inline primitive tag).
+        let is_zero = builder.ins().icmp_imm_s(IntCC::Equal, val, 0);
+        let low_bit = builder.ins().band_imm_s(val, 1);
+        let is_prim = builder.ins().icmp_imm_s(IntCC::NotEqual, low_bit, 0);
+        let skip = builder.ins().bor(is_zero, is_prim);
+
+        builder.ins().brif(skip, cont_bb, &[], call_bb, &[]);
+
+        builder.seal_block(call_bb);
+        builder.switch_to_block(call_bb);
+        builder.ins().call(rc_func, &[val]);
+        builder.ins().jump(cont_bb, &[]);
+
+        builder.seal_block(cont_bb);
+        builder.switch_to_block(cont_bb);
+    }
+
+    pub(super) fn emit_retain(&mut self, builder: &mut FunctionBuilder, val: Value) {
+        let rt_retain = self
+            .module
+            .declare_func_in_func(self.rt.retain_id, builder.func);
+        Self::emit_rc_fast(builder, rt_retain, val);
+    }
+
+    pub(super) fn emit_release_val(&mut self, builder: &mut FunctionBuilder, val: Val) {
+        if let Val::Dyn(v) = val {
+            self.emit_release(builder, v);
+        }
+    }
+
+    pub(super) fn val_to_dyn(&mut self, builder: &mut FunctionBuilder, val: Val) -> Value {
+        match val {
+            Val::Dyn(v) => v,
+            Val::F64(v) => {
+                let callee = self
+                    .module
+                    .declare_func_in_func(self.rt.box_number_id, builder.func);
+                let call = builder.ins().call(callee, &[v]);
+                builder.inst_results(call)[0]
+            }
+        }
+    }
+
+    pub(super) fn emit_dyn_cmp(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        op: BinOp,
+        lhs_tagged: Value,
+        rhs_tagged: Value,
+    ) -> Value {
+        match op {
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let code = match op {
+                    BinOp::Lt => 0,
+                    BinOp::Le => 1,
+                    BinOp::Gt => 2,
+                    BinOp::Ge => 3,
+                    _ => unreachable!(),
+                };
+                let code_val = builder.ins().iconst(types::I32, code);
+                let callee = self
+                    .module
+                    .declare_func_in_func(self.rt.cmp_num_id, builder.func);
+                let call = builder
+                    .ins()
+                    .call(callee, &[lhs_tagged, rhs_tagged, code_val]);
+                builder.inst_results(call)[0]
+            }
+            BinOp::Eq | BinOp::Ne => {
+                let callee = self
+                    .module
+                    .declare_func_in_func(self.rt.strict_eq_id, builder.func);
+                let call = builder.ins().call(callee, &[lhs_tagged, rhs_tagged]);
+                let eq = builder.inst_results(call)[0];
+                match op {
+                    BinOp::Eq => eq,
+                    BinOp::Ne => builder.ins().bxor_imm_s(eq, 1),
+                    _ => unreachable!(),
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    pub(super) fn emit_release(&mut self, builder: &mut FunctionBuilder, val: Value) {
+        let rt_release = self
+            .module
+            .declare_func_in_func(self.rt.release_id, builder.func);
+        Self::emit_rc_fast(builder, rt_release, val);
+    }
+
+    pub(super) fn is_truthy(&mut self, builder: &mut FunctionBuilder, val: Value) -> Value {
+        let is_prim = builder.ins().band_imm_s(val, 1);
+        let is_prim_bool = builder.ins().icmp_imm_s(IntCC::NotEqual, is_prim, 0);
+
+        let prim_block = builder.create_block();
+        let obj_block = builder.create_block();
+        let merge_block = builder.create_block();
+        builder.append_block_param(merge_block, types::I8);
+
+        builder
+            .ins()
+            .brif(is_prim_bool, prim_block, &[], obj_block, &[]);
+
+        builder.seal_block(prim_block);
+        builder.switch_to_block(prim_block);
+        let payload = builder.ins().band_imm_s(val, !TAG_MASK);
+        let prim_truthy = builder.ins().icmp_imm_s(IntCC::NotEqual, payload, 0);
+        builder.ins().jump(merge_block, &[prim_truthy.into()]);
+
+        builder.seal_block(obj_block);
+        builder.switch_to_block(obj_block);
+        let callee = self
+            .module
+            .declare_func_in_func(self.rt.is_truthy_obj_id, builder.func);
+        let call = builder.ins().call(callee, &[val]);
+        let obj_truthy = builder.inst_results(call)[0];
+        builder.ins().jump(merge_block, &[obj_truthy.into()]);
+
+        builder.seal_block(merge_block);
+        builder.switch_to_block(merge_block);
+        builder.block_params(merge_block)[0]
+    }
+
+    pub(super) fn tag_i32(&self, builder: &mut FunctionBuilder, num: Value) -> Value {
+        let extended = builder.ins().uextend(types::I64, num);
+        let shifted = builder.ins().ishl_imm_s(extended, 32);
+        builder.ins().bor_imm_s(shifted, TAG_I32)
+    }
+
+    pub(super) fn tag_bool(&self, builder: &mut FunctionBuilder, b: Value) -> Value {
+        let extended = builder.ins().uextend(types::I64, b);
+        let shifted = builder.ins().ishl_imm_s(extended, 32);
+        builder.ins().bor_imm_s(shifted, TAG_BOOL)
+    }
+}
