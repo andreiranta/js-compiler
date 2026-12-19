@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
 
-use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{AbiParam, Block, FuncRef, InstBuilder, Value, types};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
@@ -14,6 +14,246 @@ use crate::ast::{BinOp, Expr, LogicalOp, Stmt, UpdateOp};
 const TAG_I32: i64 = 0x01;
 const TAG_BOOL: i64 = 0x03;
 const OBJ_STRING: u32 = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum VarKind {
+    F64,
+    Dynamic,
+}
+
+#[derive(Clone, Copy)]
+enum Val {
+    F64(Value),
+    Dyn(Value),
+}
+
+struct VarKindCollector<'a> {
+    scopes: Vec<HashMap<&'a str, *const Stmt>>,
+    kinds: HashMap<*const Stmt, VarKind>,
+    deps: Vec<(*const Stmt, Vec<*const Stmt>)>,
+}
+
+impl<'a> VarKindCollector<'a> {
+    fn new() -> Self {
+        Self {
+            scopes: vec![HashMap::new()],
+            kinds: HashMap::new(),
+            deps: Vec::new(),
+        }
+    }
+
+    fn enter_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    fn hoist_stmt(&mut self, stmt: &'a Stmt) {
+        if let Stmt::Let { name, .. } = stmt {
+            let key = stmt as *const Stmt;
+            self.kinds.insert(key, VarKind::F64);
+            // Keep first binding on duplicates; `hoist_declarations` still panics on it
+            self.scopes
+                .last_mut()
+                .unwrap()
+                .entry(name.as_str())
+                .or_insert(key);
+        }
+    }
+
+    fn hoist_scope(&mut self, stmts: &'a [Stmt]) {
+        for stmt in stmts {
+            self.hoist_stmt(stmt);
+        }
+    }
+
+    fn resolve(&self, name: &str) -> Option<*const Stmt> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(&binding) = scope.get(name) {
+                return Some(binding);
+            }
+        }
+        None
+    }
+
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            Stmt::Expr(expr) => {
+                let mut ignored = Vec::new();
+                self.visit_expr_deps(expr, &mut ignored);
+            }
+            Stmt::Let { name, value } => {
+                let mut deps = Vec::new();
+                let is_num = self.visit_expr_deps(value, &mut deps);
+                if let Some(&target) = self.scopes.last().unwrap().get(name.as_str()) {
+                    if is_num {
+                        self.deps.push((target, deps));
+                    } else {
+                        self.kinds.insert(target, VarKind::Dynamic);
+                    }
+                }
+            }
+            Stmt::Block(stmts) => {
+                self.enter_scope();
+                self.hoist_scope(stmts);
+                for inner in stmts {
+                    self.visit_stmt(inner);
+                }
+                self.scopes.pop();
+            }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                let mut ignored = Vec::new();
+                self.visit_expr_deps(cond, &mut ignored);
+                self.visit_stmt(then_branch.as_ref());
+                if let Some(else_stmt) = else_branch {
+                    self.visit_stmt(else_stmt.as_ref());
+                }
+            }
+            Stmt::While { cond, body } => {
+                let mut ignored = Vec::new();
+                self.visit_expr_deps(cond, &mut ignored);
+                self.visit_stmt(body.as_ref());
+            }
+            Stmt::For {
+                init,
+                cond,
+                update,
+                body,
+            } => {
+                self.enter_scope();
+                if let Some(init_stmt) = init {
+                    self.hoist_stmt(init_stmt.as_ref());
+                    self.visit_stmt(init_stmt.as_ref());
+                }
+                if let Some(cond_expr) = cond {
+                    let mut ignored = Vec::new();
+                    self.visit_expr_deps(cond_expr, &mut ignored);
+                }
+                if let Some(update_expr) = update {
+                    let mut ignored = Vec::new();
+                    self.visit_expr_deps(update_expr, &mut ignored);
+                }
+                self.visit_stmt(body.as_ref());
+                self.scopes.pop();
+            }
+            Stmt::Break | Stmt::Continue => {}
+        }
+    }
+
+    fn visit_expr_deps(&mut self, expr: &'a Expr, deps: &mut Vec<*const Stmt>) -> bool {
+        match expr {
+            Expr::Int(_) | Expr::Float(_) => true,
+            Expr::Bool(_) | Expr::Str(_) => false,
+            Expr::Not(inner) | Expr::ConsoleLog(inner) => {
+                let mut ignored = Vec::new();
+                self.visit_expr_deps(inner.as_ref(), &mut ignored);
+                false
+            }
+            Expr::Ident(name) => {
+                if let Some(target) = self.resolve(name) {
+                    deps.push(target);
+                    true
+                } else {
+                    false
+                }
+            }
+            Expr::Assign { name, value } => {
+                let mut val_deps = Vec::new();
+                let val_is_num = self.visit_expr_deps(value.as_ref(), &mut val_deps);
+                if let Some(target) = self.resolve(name) {
+                    if val_is_num {
+                        self.deps.push((target, val_deps));
+                    } else {
+                        self.kinds.insert(target, VarKind::Dynamic);
+                    }
+                    deps.push(target);
+                    true
+                } else {
+                    false
+                }
+            }
+            Expr::Update { name, .. } => {
+                if let Some(target) = self.resolve(name) {
+                    deps.push(target);
+                    true
+                } else {
+                    false
+                }
+            }
+            Expr::Binary { left, op, right } => match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                    let l_ok = self.visit_expr_deps(left.as_ref(), deps);
+                    let r_ok = self.visit_expr_deps(right.as_ref(), deps);
+                    l_ok && r_ok
+                }
+                BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne => {
+                    let mut ignored = Vec::new();
+                    self.visit_expr_deps(left.as_ref(), &mut ignored);
+                    self.visit_expr_deps(right.as_ref(), &mut ignored);
+                    false
+                }
+            },
+            Expr::Logical { left, right, .. } => {
+                let mut ignored = Vec::new();
+                self.visit_expr_deps(left.as_ref(), &mut ignored);
+                self.visit_expr_deps(right.as_ref(), &mut ignored);
+                false
+            }
+        }
+    }
+
+    fn solve(mut self) -> HashMap<*const Stmt, VarKind> {
+        loop {
+            let mut changed = false;
+            for (target, dep_list) in &self.deps {
+                if self.kinds.get(target) == Some(&VarKind::F64)
+                    && dep_list
+                        .iter()
+                        .any(|d| self.kinds.get(d) != Some(&VarKind::F64))
+                {
+                    self.kinds.insert(*target, VarKind::Dynamic);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.kinds
+    }
+}
+
+fn collect_var_kinds(stmts: &[Stmt]) -> HashMap<*const Stmt, VarKind> {
+    let mut collector = VarKindCollector::new();
+    collector.hoist_scope(stmts);
+    for stmt in stmts {
+        collector.visit_stmt(stmt);
+    }
+    collector.solve()
+}
+
+fn emit_f64_cmp(builder: &mut FunctionBuilder, op: BinOp, lhs: Value, rhs: Value) -> Value {
+    let cc = match op {
+        BinOp::Lt => FloatCC::LessThan,
+        BinOp::Le => FloatCC::LessThanOrEqual,
+        BinOp::Gt => FloatCC::GreaterThan,
+        BinOp::Ge => FloatCC::GreaterThanOrEqual,
+        BinOp::Eq => FloatCC::Equal,
+        BinOp::Ne => FloatCC::NotEqual,
+        _ => unreachable!(),
+    };
+    builder.ins().fcmp(cc, lhs, rhs)
+}
+
+fn emit_f64_truthy(builder: &mut FunctionBuilder, f: Value) -> Value {
+    // JS truthiness for numbers: false on +0.0, -0.0, and NaN
+    let zero = builder.ins().f64const(0.0);
+    let is_not_nan = builder.ins().fcmp(FloatCC::Equal, f, f);
+    let is_ne_zero = builder.ins().fcmp(FloatCC::NotEqual, f, zero);
+    builder.ins().band(is_not_nan, is_ne_zero)
+}
 
 pub fn compile_to_binary(stmts: &[Stmt], output_path: &str) {
     let mut codegen = Codegen::new();
@@ -27,7 +267,6 @@ struct Codegen {
     retain_id: FuncId,
     release_id: FuncId,
     is_truthy_obj_id: FuncId,
-    scopes: Vec<HashMap<String, Option<Variable>>>,
     loop_stack: Vec<(Block, Block, usize)>,
     block_terminated: bool,
     number_new_id: FuncId,
@@ -36,7 +275,10 @@ struct Codegen {
     mul_num_id: FuncId,
     div_num_id: FuncId,
     cmp_num_id: FuncId,
-    strict_eq_id: FuncId
+    strict_eq_id: FuncId,
+    print_f64_id: FuncId,
+    scopes: Vec<HashMap<String, Option<(Variable, VarKind)>>>,
+    var_kinds: HashMap<*const Stmt, VarKind>
 }
 
 impl Codegen {
@@ -119,7 +361,15 @@ impl Codegen {
             .declare_function("rt_strict_eq", Linkage::Import, &eq_sig)
             .unwrap();
 
+        let mut print_f64_sig = module.make_signature();
+        print_f64_sig.params.push(AbiParam::new(types::F64));
+        let print_f64_id = module
+            .declare_function("rt_print_f64", Linkage::Import, &print_f64_sig)
+            .unwrap();
+
         Self {
+            print_f64_id,
+            var_kinds: HashMap::new(),
             module,
             console_log_id,
             retain_id,
@@ -172,6 +422,66 @@ impl Codegen {
         Self::emit_rc_fast(builder, rt_retain, val);
     }
 
+    fn emit_release_val(&mut self, builder: &mut FunctionBuilder, val: Val) {
+        if let Val::Dyn(v) = val {
+            self.emit_release(builder, v);
+        }
+    }
+
+    fn val_to_dyn(&mut self, builder: &mut FunctionBuilder, val: Val) -> Value {
+        match val {
+            Val::Dyn(v) => v,
+            Val::F64(v) => {
+                let callee = self
+                    .module
+                    .declare_func_in_func(self.number_new_id, builder.func);
+                let call = builder.ins().call(callee, &[v]);
+                builder.inst_results(call)[0]
+            }
+        }
+    }
+
+    fn emit_dyn_cmp(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        op: BinOp,
+        lhs_tagged: Value,
+        rhs_tagged: Value,
+    ) -> Value {
+        match op {
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let code = match op {
+                    BinOp::Lt => 0,
+                    BinOp::Le => 1,
+                    BinOp::Gt => 2,
+                    BinOp::Ge => 3,
+                    _ => unreachable!(),
+                };
+                let code_val = builder.ins().iconst(types::I32, code);
+                let callee = self
+                    .module
+                    .declare_func_in_func(self.cmp_num_id, builder.func);
+                let call = builder
+                    .ins()
+                    .call(callee, &[lhs_tagged, rhs_tagged, code_val]);
+                builder.inst_results(call)[0]
+            }
+            BinOp::Eq | BinOp::Ne => {
+                let callee = self
+                    .module
+                    .declare_func_in_func(self.strict_eq_id, builder.func);
+                let call = builder.ins().call(callee, &[lhs_tagged, rhs_tagged]);
+                let eq = builder.inst_results(call)[0];
+                match op {
+                    BinOp::Eq => eq,
+                    BinOp::Ne => builder.ins().bxor_imm_s(eq, 1),
+                    _ => unreachable!(),
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
     fn emit_release(&mut self, builder: &mut FunctionBuilder, val: Value) {
         let rt_release = self
             .module
@@ -179,35 +489,8 @@ impl Codegen {
         Self::emit_rc_fast(builder, rt_release, val);
     }
 
-    fn release_scopes_down_to(&mut self, builder: &mut FunctionBuilder, target_depth: usize) {
-        // Collect first so `self.scopes` isn't borrowed while `emit_release` borrows `self.module`
-        let vars_to_release: Vec<Variable> = self.scopes[target_depth..]
-            .iter()
-            .rev()
-            .flat_map(|scope| scope.values().filter_map(|entry| *entry))
-            .collect();
-
-        for var in vars_to_release {
-            let val = builder.use_var(var);
-            self.emit_release(builder, val);
-        }
-    }
-
     fn enter_scope(&mut self) {
         self.scopes.push(HashMap::new());
-    }
-
-    fn exit_scope(&mut self, builder: &mut FunctionBuilder) {
-        assert!(self.scopes.len() > 1, "Cannot pop the root scope");
-        let scope = self.scopes.pop().unwrap();
-        if !self.block_terminated {
-            let vars_to_release: Vec<Variable> =
-                scope.values().filter_map(|entry| *entry).collect();
-            for var in vars_to_release {
-                let val = builder.use_var(var);
-                self.emit_release(builder, val);
-            }
-        }
     }
 
     fn hoist_declarations(&mut self, stmts: &[Stmt]) {
@@ -222,12 +505,48 @@ impl Codegen {
         }
     }
 
-    fn initialize_var(&mut self, name: &str, var: Variable) {
-        let current_scope = self.scopes.last_mut().expect("No active lexical scope");
-        current_scope.insert(name.to_string(), Some(var));
+    fn release_scopes_down_to(&mut self, builder: &mut FunctionBuilder, target_depth: usize) {
+        let vars_to_release: Vec<Variable> = self.scopes[target_depth..]
+            .iter()
+            .rev()
+            .flat_map(|scope| {
+                scope.values().filter_map(|entry| match *entry {
+                    Some((var, VarKind::Dynamic)) => Some(var),
+                    _ => None,
+                })
+            })
+            .collect();
+
+        for var in vars_to_release {
+            let val = builder.use_var(var);
+            self.emit_release(builder, val);
+        }
     }
 
-    fn resolve_var(&self, name: &str) -> Variable {
+    fn exit_scope(&mut self, builder: &mut FunctionBuilder) {
+        assert!(self.scopes.len() > 1, "Cannot pop the root scope");
+        let scope = self.scopes.pop().unwrap();
+        if !self.block_terminated {
+            let vars_to_release: Vec<Variable> = scope
+                .values()
+                .filter_map(|entry| match *entry {
+                    Some((var, VarKind::Dynamic)) => Some(var),
+                    _ => None,
+                })
+                .collect();
+            for var in vars_to_release {
+                let val = builder.use_var(var);
+                self.emit_release(builder, val);
+            }
+        }
+    }
+
+    fn initialize_var(&mut self, name: &str, var: Variable, kind: VarKind) {
+        let current_scope = self.scopes.last_mut().expect("No active lexical scope");
+        current_scope.insert(name.to_string(), Some((var, kind)));
+    }
+
+    fn resolve_var(&self, name: &str) -> (Variable, VarKind) {
         for scope in self.scopes.iter().rev() {
             if let Some(entry) = scope.get(name) {
                 return entry.unwrap_or_else(|| {
@@ -288,6 +607,7 @@ impl Codegen {
         builder.switch_to_block(block);
         builder.seal_block(block);
 
+        self.var_kinds = collect_var_kinds(stmts);
         self.hoist_declarations(stmts);
         for stmt in stmts {
             self.compile_stmt(&mut builder, stmt);
@@ -310,13 +630,35 @@ impl Codegen {
         match stmt {
             Stmt::Expr(expr) => {
                 let val = self.compile_expr(builder, expr);
-                self.emit_release(builder, val);
+                self.emit_release_val(builder, val);
             },
             Stmt::Let { name, value } => {
+                let kind = self
+                    .var_kinds
+                    .get(&(stmt as *const Stmt))
+                    .copied()
+                    .unwrap_or(VarKind::Dynamic);
                 let val = self.compile_expr(builder, value);
-                let var = builder.declare_var(types::I64);
-                builder.def_var(var, val);
-                self.initialize_var(name, var);
+
+                match kind {
+                    VarKind::F64 => {
+                        let raw = match val {
+                            Val::F64(v) => v,
+                            Val::Dyn(_) => {
+                                unreachable!("Pre-pass guaranteed numeric init for '{name}'")
+                            }
+                        };
+                        let var = builder.declare_var(types::F64);
+                        builder.def_var(var, raw);
+                        self.initialize_var(name, var, VarKind::F64);
+                    }
+                    VarKind::Dynamic => {
+                        let tagged = self.val_to_dyn(builder, val);
+                        let var = builder.declare_var(types::I64);
+                        builder.def_var(var, tagged);
+                        self.initialize_var(name, var, VarKind::Dynamic);
+                    }
+                }
             },
             Stmt::Block(stmts) => {
                 self.enter_scope();
@@ -332,9 +674,7 @@ impl Codegen {
                 then_branch,
                 else_branch,
             } => {
-                let cond_val = self.compile_expr(builder, cond);
-                let truthy = self.is_truthy(builder, cond_val);
-                self.emit_release(builder, cond_val);
+                let truthy = self.compile_cond(builder, cond);
 
                 let then_block = builder.create_block();
                 let merge_block = builder.create_block();
@@ -391,9 +731,7 @@ impl Codegen {
                 // Evaluate loop condition (do not seal header_block until back-edge is emitted)
                 builder.switch_to_block(header_block);
                 self.block_terminated = false;
-                let cond_val = self.compile_expr(builder, cond);
-                let truthy = self.is_truthy(builder, cond_val);
-                self.emit_release(builder, cond_val);
+                let truthy = self.compile_cond(builder, cond);
                 
                 builder
                     .ins()
@@ -443,9 +781,7 @@ impl Codegen {
                 builder.switch_to_block(header_block);
                 self.block_terminated = false;
                 if let Some(cond_expr) = cond {
-                    let cond_val = self.compile_expr(builder, cond_expr);
-                    let truthy = self.is_truthy(builder, cond_val);
-                    self.emit_release(builder, cond_val);
+                    let truthy = self.compile_cond(builder, cond_expr);
                     builder
                         .ins()
                         .brif(truthy, body_block, &[], exit_block, &[]);
@@ -475,7 +811,7 @@ impl Codegen {
                 self.block_terminated = false;
                 if let Some(update_expr) = update {
                     let update_val = self.compile_expr(builder, update_expr);
-                    self.emit_release(builder, update_val);
+                    self.emit_release_val(builder, update_val);
                 }
                 builder.ins().jump(header_block, &[]);
 
@@ -529,22 +865,18 @@ impl Codegen {
     //     builder.ins().ireduce(types::I8, shifted)
     // }
 
-    fn compile_expr(&mut self, builder: &mut FunctionBuilder, expr: &Expr) -> Value {
+    fn compile_expr(&mut self, builder: &mut FunctionBuilder, expr: &Expr) -> Val {
         match expr {
-            Expr::Int(n) => {
-                let raw = builder.ins().iconst(types::I32, *n as i64);
-                self.tag_i32(builder, raw)
-            }
+            Expr::Int(n) => Val::F64(builder.ins().f64const(*n as f64)),
+            Expr::Float(n) => Val::F64(builder.ins().f64const(*n)),
             Expr::Bool(b) => {
                 let raw = builder.ins().iconst(types::I8, *b as i64);
-                self.tag_bool(builder, raw)
+                Val::Dyn(self.tag_bool(builder, raw))
             }
             Expr::Not(inner) => {
-                let val = self.compile_expr(builder, inner);
-                let truthy = self.is_truthy(builder, val);
-                self.emit_release(builder, val);
+                let truthy = self.compile_cond(builder, inner);
                 let inverted = builder.ins().bxor_imm_s(truthy, 1);
-                self.tag_bool(builder, inverted)
+                Val::Dyn(self.tag_bool(builder, inverted))
             }
             Expr::Str(text) => {
                 let bytes = text.as_bytes();
@@ -565,34 +897,67 @@ impl Codegen {
                 self.module.define_data(data_id, &data_desc).unwrap();
 
                 let local_data = self.module.declare_data_in_func(data_id, builder.func);
-                builder.ins().symbol_value(types::I64, local_data)
+                Val::Dyn(builder.ins().symbol_value(types::I64, local_data))
             }
             Expr::Ident(name) => {
-                let var = self.resolve_var(name);
+                let (var, kind) = self.resolve_var(name);
                 let val = builder.use_var(var);
-                self.emit_retain(builder, val);
-                val
-            }
-            Expr::Float(n) => {
-                let raw = builder.ins().f64const(*n);
-                let callee = self
-                    .module
-                    .declare_func_in_func(self.number_new_id, builder.func);
-                let call = builder.ins().call(callee, &[raw]);
-                builder.inst_results(call)[0]
+                match kind {
+                    VarKind::F64 => Val::F64(val),
+                    VarKind::Dynamic => {
+                        self.emit_retain(builder, val);
+                        Val::Dyn(val)
+                    }
+                }
             }
             Expr::Assign { name, value } => {
                 let new_val = self.compile_expr(builder, value);
-                let var = self.resolve_var(name);
-                let old_val = builder.use_var(var);
-                self.emit_retain(builder, new_val);
-                self.emit_release(builder, old_val);
-                builder.def_var(var, new_val);
-                new_val
+                let (var, kind) = self.resolve_var(name);
+                match kind {
+                    VarKind::F64 => {
+                        let raw = match new_val {
+                            Val::F64(v) => v,
+                            Val::Dyn(_) => {
+                                unreachable!("Pre-pass guaranteed numeric assign for '{name}'")
+                            }
+                        };
+                        builder.def_var(var, raw);
+                        Val::F64(raw)
+                    }
+                    VarKind::Dynamic => {
+                        let tagged = self.val_to_dyn(builder, new_val);
+                        let old_val = builder.use_var(var);
+                        self.emit_retain(builder, tagged);
+                        self.emit_release(builder, old_val);
+                        builder.def_var(var, tagged);
+                        Val::Dyn(tagged)
+                    }
+                }
             }
             Expr::Binary { left, op, right } => {
-                let lhs_tagged = self.compile_expr(builder, left);
-                let rhs_tagged = self.compile_expr(builder, right);
+                let lhs = self.compile_expr(builder, left);
+                let rhs = self.compile_expr(builder, right);
+
+                if let (Val::F64(l), Val::F64(r)) = (lhs, rhs) {
+                    return match op {
+                        BinOp::Add => Val::F64(builder.ins().fadd(l, r)),
+                        BinOp::Sub => Val::F64(builder.ins().fsub(l, r)),
+                        BinOp::Mul => Val::F64(builder.ins().fmul(l, r)),
+                        BinOp::Div => Val::F64(builder.ins().fdiv(l, r)),
+                        BinOp::Lt
+                        | BinOp::Le
+                        | BinOp::Gt
+                        | BinOp::Ge
+                        | BinOp::Eq
+                        | BinOp::Ne => {
+                            let cmp = emit_f64_cmp(builder, *op, l, r);
+                            Val::Dyn(self.tag_bool(builder, cmp))
+                        }
+                    };
+                }
+
+                let lhs_tagged = self.val_to_dyn(builder, lhs);
+                let rhs_tagged = self.val_to_dyn(builder, rhs);
 
                 let result = match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
@@ -607,57 +972,44 @@ impl Codegen {
                         let call = builder.ins().call(callee, &[lhs_tagged, rhs_tagged]);
                         builder.inst_results(call)[0]
                     }
-                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        let code = match op {
-                            BinOp::Lt => 0,
-                            BinOp::Le => 1,
-                            BinOp::Gt => 2,
-                            BinOp::Ge => 3,
-                            _ => unreachable!(),
-                        };
-                        let code_val = builder.ins().iconst(types::I32, code);
-                        let callee = self
-                            .module
-                            .declare_func_in_func(self.cmp_num_id, builder.func);
-                        let call = builder
-                            .ins()
-                            .call(callee, &[lhs_tagged, rhs_tagged, code_val]);
-                        let cmp = builder.inst_results(call)[0];
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne => {
+                        let cmp = self.emit_dyn_cmp(builder, *op, lhs_tagged, rhs_tagged);
                         self.tag_bool(builder, cmp)
-                    }
-                    BinOp::Eq | BinOp::Ne => {
-                        let callee = self
-                            .module
-                            .declare_func_in_func(self.strict_eq_id, builder.func);
-                        let call = builder.ins().call(callee, &[lhs_tagged, rhs_tagged]);
-                        let eq = builder.inst_results(call)[0];
-                        let result_bool = match op {
-                            BinOp::Eq => eq,
-                            BinOp::Ne => builder.ins().bxor_imm_s(eq, 1),
-                            _ => unreachable!(),
-                        };
-                        self.tag_bool(builder, result_bool)
                     }
                 };
 
                 self.emit_release(builder, lhs_tagged);
                 self.emit_release(builder, rhs_tagged);
-                result
+                Val::Dyn(result)
             }
             Expr::ConsoleLog(arg) => {
-                let val = self.compile_expr(builder, arg);
-                let log_callee = self
-                    .module
-                    .declare_func_in_func(self.console_log_id, builder.func);
-                builder.ins().call(log_callee, &[val]);
-
-                self.emit_release(builder, val);
-
-                builder.ins().iconst(types::I64, 0)
+                match self.compile_expr(builder, arg) {
+                    Val::F64(v) => {
+                        let callee = self
+                            .module
+                            .declare_func_in_func(self.print_f64_id, builder.func);
+                        builder.ins().call(callee, &[v]);
+                    }
+                    Val::Dyn(val) => {
+                        let log_callee = self
+                            .module
+                            .declare_func_in_func(self.console_log_id, builder.func);
+                        builder.ins().call(log_callee, &[val]);
+                        self.emit_release(builder, val);
+                    }
+                }
+                Val::Dyn(builder.ins().iconst(types::I64, 0))
             }
             Expr::Logical { left, op, right } => {
-                let lhs_val = self.compile_expr(builder, left);
-                let truthy = self.is_truthy(builder, lhs_val);
+                let lhs = self.compile_expr(builder, left);
+                let (lhs_val, truthy) = match lhs {
+                    Val::F64(f) => {
+                        let t = emit_f64_truthy(builder, f);
+                        let tagged = self.val_to_dyn(builder, lhs);
+                        (tagged, t)
+                    }
+                    Val::Dyn(v) => (v, self.is_truthy(builder, v)),
+                };
 
                 let rhs_block = builder.create_block();
                 let merge_block = builder.create_block();
@@ -665,13 +1017,11 @@ impl Codegen {
 
                 match op {
                     LogicalOp::And => {
-                        // Truthy lhs -> evaluate rhs; Falsy lhs -> short-circuit with lhs_val
                         builder
                             .ins()
                             .brif(truthy, rhs_block, &[], merge_block, &[lhs_val.into()]);
                     }
                     LogicalOp::Or => {
-                        // Truthy lhs -> short-circuit with lhs_val; Falsy lhs -> evaluate rhs
                         builder
                             .ins()
                             .brif(truthy, merge_block, &[lhs_val.into()], rhs_block, &[]);
@@ -680,40 +1030,128 @@ impl Codegen {
 
                 builder.seal_block(rhs_block);
                 builder.switch_to_block(rhs_block);
-                
                 self.emit_release(builder, lhs_val);
 
-                let rhs_val = self.compile_expr(builder, right);
+                let rhs = self.compile_expr(builder, right);
+                let rhs_val = self.val_to_dyn(builder, rhs);
                 builder.ins().jump(merge_block, &[rhs_val.into()]);
+
+                builder.seal_block(merge_block);
+                builder.switch_to_block(merge_block);
+                Val::Dyn(builder.block_params(merge_block)[0])
+            }
+            Expr::Update { name, op, prefix } => {
+                let (var, kind) = self.resolve_var(name);
+                match kind {
+                    VarKind::F64 => {
+                        let old_val = builder.use_var(var);
+                        let one = builder.ins().f64const(1.0);
+                        let new_val = match op {
+                            UpdateOp::Inc => builder.ins().fadd(old_val, one),
+                            UpdateOp::Dec => builder.ins().fsub(old_val, one),
+                        };
+                        builder.def_var(var, new_val);
+                        Val::F64(if *prefix { new_val } else { old_val })
+                    }
+                    VarKind::Dynamic => {
+                        let old_tagged = builder.use_var(var);
+                        let one_raw = builder.ins().iconst(types::I32, 1);
+                        let one_tagged = self.tag_i32(builder, one_raw);
+
+                        let func_id = match op {
+                            UpdateOp::Inc => self.add_num_id,
+                            UpdateOp::Dec => self.sub_num_id,
+                        };
+                        let callee = self.module.declare_func_in_func(func_id, builder.func);
+                        let call = builder.ins().call(callee, &[old_tagged, one_tagged]);
+                        let new_tagged = builder.inst_results(call)[0];
+
+                        builder.def_var(var, new_tagged);
+
+                        if *prefix {
+                            self.emit_retain(builder, new_tagged);
+                            self.emit_release(builder, old_tagged);
+                            Val::Dyn(new_tagged)
+                        } else {
+                            Val::Dyn(old_tagged)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn compile_cond(&mut self, builder: &mut FunctionBuilder, expr: &Expr) -> Value {
+        match expr {
+            Expr::Bool(b) => builder.ins().iconst(types::I8, *b as i64),
+            Expr::Not(inner) => {
+                let inner_truthy = self.compile_cond(builder, inner);
+                builder.ins().bxor_imm_s(inner_truthy, 1)
+            }
+            Expr::Binary {
+                left,
+                op: op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne),
+                right,
+            } => {
+                let lhs = self.compile_expr(builder, left);
+                let rhs = self.compile_expr(builder, right);
+
+                if let (Val::F64(l), Val::F64(r)) = (lhs, rhs) {
+                    return emit_f64_cmp(builder, *op, l, r);
+                }
+
+                let lhs_tagged = self.val_to_dyn(builder, lhs);
+                let rhs_tagged = self.val_to_dyn(builder, rhs);
+                let res = self.emit_dyn_cmp(builder, *op, lhs_tagged, rhs_tagged);
+                self.emit_release(builder, lhs_tagged);
+                self.emit_release(builder, rhs_tagged);
+                res
+            }
+            Expr::Logical { left, op, right } => {
+                let lhs_truthy = self.compile_cond(builder, left);
+
+                let rhs_block = builder.create_block();
+                let merge_block = builder.create_block();
+                builder.append_block_param(merge_block, types::I8);
+
+                match op {
+                    LogicalOp::And => {
+                        builder.ins().brif(
+                            lhs_truthy,
+                            rhs_block,
+                            &[],
+                            merge_block,
+                            &[lhs_truthy.into()],
+                        );
+                    }
+                    LogicalOp::Or => {
+                        builder.ins().brif(
+                            lhs_truthy,
+                            merge_block,
+                            &[lhs_truthy.into()],
+                            rhs_block,
+                            &[],
+                        );
+                    }
+                }
+
+                builder.seal_block(rhs_block);
+                builder.switch_to_block(rhs_block);
+                let rhs_truthy = self.compile_cond(builder, right);
+                builder.ins().jump(merge_block, &[rhs_truthy.into()]);
 
                 builder.seal_block(merge_block);
                 builder.switch_to_block(merge_block);
                 builder.block_params(merge_block)[0]
             }
-            Expr::Update { name, op, prefix } => {
-                let var = self.resolve_var(name);
-                let old_tagged = builder.use_var(var);
-                let one_raw = builder.ins().iconst(types::I32, 1);
-                let one_tagged = self.tag_i32(builder, one_raw);
-
-                let func_id = match op {
-                    UpdateOp::Inc => self.add_num_id,
-                    UpdateOp::Dec => self.sub_num_id,
-                };
-                let callee = self.module.declare_func_in_func(func_id, builder.func);
-                let call = builder.ins().call(callee, &[old_tagged, one_tagged]);
-                let new_tagged = builder.inst_results(call)[0];
-
-                builder.def_var(var, new_tagged);
-
-                if *prefix {
-                    self.emit_retain(builder, new_tagged);
-                    self.emit_release(builder, old_tagged);
-                    new_tagged
-                } else {
-                    old_tagged
+            _ => match self.compile_expr(builder, expr) {
+                Val::F64(f) => emit_f64_truthy(builder, f),
+                Val::Dyn(v) => {
+                    let truthy = self.is_truthy(builder, v);
+                    self.emit_release(builder, v);
+                    truthy
                 }
-            }
+            },
         }
     }
 

@@ -1,5 +1,6 @@
 //* for the moment being decided to use C for the implementation, as it doesn't bundle the whole rust std library in the final binary
 //* but in the future, when we'll have a lot more functions, we might have to import that anyways so this will be rewritten in Rust
+#include <math.h>
 #include <stdio.h>
 #include <stdint.h>
 #include "memory.h"
@@ -13,6 +14,18 @@ typedef enum {
 //! we have to use odd numbers because only references are allowed to end with 0
 #define TAG_I32 0x01
 #define TAG_BOOL 0x03
+
+void rt_print_f64(double v) {
+    if (isnan(v)) {
+        printf("NaN\n");
+    } else if (isinf(v)) {
+        printf(v > 0 ? "Infinity\n" : "-Infinity\n");
+    } else if (v == 0.0) {
+        printf("0\n");
+    } else {
+        printf("%.15g\n", v);
+    }
+}
 
 void rt_console_log(int64_t value) {
     // guard temporary 0 placeholder returned by console.log()
