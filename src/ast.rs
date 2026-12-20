@@ -23,7 +23,13 @@ pub enum Stmt {
         body: Box<Stmt>,
     },
     Break,
-    Continue
+    Continue,
+    FnDecl {
+        name: String,
+        params: Vec<Param>,
+        body: Vec<Stmt>,
+    },
+    Return(Option<Expr>),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -79,5 +85,15 @@ pub enum Expr {
         left: Box<Expr>,
         op: BinOp,
         right: Box<Expr>,
+    },
+    Call {
+        name: String,
+        args: Vec<Expr>,
     }
+}
+
+#[derive(Debug)]
+pub struct Param {
+    pub id: BindingId,
+    pub name: String,
 }

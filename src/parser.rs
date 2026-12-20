@@ -3,7 +3,7 @@ use oxc_ast::ast::{AssignmentOperator, AssignmentTarget, BinaryOperator, Binding
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
-use crate::ast::{BinOp, BindingId, Expr, LogicalOp, Stmt, UpdateOp};
+use crate::ast::{BinOp, BindingId, Expr, LogicalOp, Param, Stmt, UpdateOp};
 
 pub fn parse(source: &str) -> Vec<Stmt> {
     let allocator = Allocator::default();
@@ -82,6 +82,48 @@ fn deal_with_stmt(stmt: &Statement, next_binding_id: &mut usize) -> Stmt {
                 panic!("SyntaxError: Labeled continue statements are not supported yet");
             }
             Stmt::Continue
+        }
+        Statement::FunctionDeclaration(func) => {
+            if func.r#async || func.generator {
+                panic!("Async and generator functions are not supported yet");
+            }
+            let name = func
+                .id
+                .as_ref()
+                .expect("Function declaration must have a name")
+                .name
+                .to_string();
+            if func.params.rest.is_some() {
+                panic!("Rest parameters are not supported yet");
+            }
+            let params = func
+                .params
+                .items
+                .iter()
+                .map(|param| {
+                    let BindingPattern::BindingIdentifier(ident) = &param.pattern else {
+                        panic!("Only simple parameter names are supported");
+                    };
+                    let id = BindingId(*next_binding_id);
+                    *next_binding_id += 1;
+                    Param {
+                        id,
+                        name: ident.name.to_string(),
+                    }
+                })
+                .collect();
+            let body = func
+                .body
+                .as_ref()
+                .expect("Function declaration must have a body")
+                .statements
+                .iter()
+                .map(|s| deal_with_stmt(s, next_binding_id))
+                .collect();
+            Stmt::FnDecl { name, params, body }
+        }
+        Statement::ReturnStatement(ret) => {
+            Stmt::Return(ret.argument.as_ref().map(deal_with_expr))
         }
         other => panic!("Unsupported statement: {:?}", other),
     }
@@ -198,6 +240,22 @@ fn deal_with_expr(expr: &Expression) -> Expr {
                         return Expr::ConsoleLog(Box::new(deal_with_expr(arg)));
                     }
                 }
+            }
+            if let Expression::Identifier(ident) = &call.callee {
+                let args = call
+                    .arguments
+                    .iter()
+                    .map(|arg| {
+                        let expr = arg
+                            .as_expression()
+                            .expect("Spread arguments are not supported yet");
+                        deal_with_expr(expr)
+                    })
+                    .collect();
+                return Expr::Call {
+                    name: ident.name.to_string(),
+                    args,
+                };
             }
             panic!("Unsupported function call");
         }

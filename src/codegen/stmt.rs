@@ -214,6 +214,33 @@ impl Codegen {
                 builder.ins().jump(continue_target, &[]);
                 self.block_terminated = true;
             }
+            Stmt::FnDecl { .. } => {
+                panic!("Compile error: Nested function declarations are not supported yet");
+            }
+            Stmt::Return(expr) => {
+                let ret_kind = self
+                    .current_ret
+                    .expect("SyntaxError: Illegal return statement outside of function");
+                let ret_val = match (expr, ret_kind) {
+                    (Some(e), VarKind::F64) => match self.compile_expr(builder, e) {
+                        Val::F64(v) => v,
+                        Val::Dyn(_) => {
+                            unreachable!("Analysis guaranteed numeric return value")
+                        }
+                    },
+                    (Some(e), VarKind::Dynamic) => {
+                        let val = self.compile_expr(builder, e);
+                        self.val_to_dyn(builder, val)
+                    }
+                    (None, VarKind::Dynamic) => builder.ins().iconst(types::I64, 0),
+                    (None, VarKind::F64) => {
+                        unreachable!("Analysis cannot infer F64 return with bare `return;`")
+                    }
+                };
+                self.release_scopes_down_to(builder, 0);
+                builder.ins().return_(&[ret_val]);
+                self.block_terminated = true;
+            }
         }
     }
 }

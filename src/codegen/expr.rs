@@ -252,6 +252,46 @@ impl Codegen {
                     }
                 }
             }
+            Expr::Call { name, args } => {
+                let (func_id, param_kinds, ret_kind) = {
+                    let info = self
+                        .funcs
+                        .get(name)
+                        .unwrap_or_else(|| panic!("Compile error: Undefined function '{name}'"));
+                    (info.id, info.params.clone(), info.ret)
+                };
+                if args.len() != param_kinds.len() {
+                    panic!(
+                        "Compile error: Function '{name}' expects {} arguments, got {}",
+                        param_kinds.len(),
+                        args.len()
+                    );
+                }
+
+                let mut arg_vals = Vec::with_capacity(args.len());
+                for (arg_expr, param_kind) in args.iter().zip(&param_kinds) {
+                    let val = self.compile_expr(builder, arg_expr);
+                    let raw = match param_kind {
+                        VarKind::F64 => match val {
+                            Val::F64(v) => v,
+                            Val::Dyn(_) => {
+                                unreachable!("Analysis guaranteed numeric argument for '{name}'")
+                            }
+                        },
+                        VarKind::Dynamic => self.val_to_dyn(builder, val),
+                    };
+                    arg_vals.push(raw);
+                }
+
+                let callee = self.module.declare_func_in_func(func_id, builder.func);
+                let call = builder.ins().call(callee, &arg_vals);
+                let res = builder.inst_results(call)[0];
+
+                match ret_kind {
+                    VarKind::F64 => Val::F64(res),
+                    VarKind::Dynamic => Val::Dyn(res),
+                }
+            }
         }
     }
 

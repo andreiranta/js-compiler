@@ -3,14 +3,14 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use cranelift_codegen::ir::{AbiParam, Block, InstBuilder, types};
+use cranelift_codegen::ir::{AbiParam, Block, InstBuilder, Signature, Value, types};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-use cranelift_module::{Linkage, Module};
+use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
-use crate::analysis::{VarKind, collect_var_kinds};
-use crate::ast::Stmt;
+use crate::analysis::{VarKind, analyze_program};
+use crate::ast::{Param, Stmt};
 
 mod expr;
 mod runtime;
@@ -24,11 +24,26 @@ pub fn compile_to_binary(stmts: &[Stmt], output_path: &str, keep_obj: bool, debu
     codegen.emit_and_link(output_path, keep_obj, debug_memory);
 }
 
+struct CompiledFnInfo {
+    id: FuncId,
+    params: Vec<VarKind>,
+    ret: VarKind,
+}
+
+fn cranelift_type(kind: VarKind) -> types::Type {
+    match kind {
+        VarKind::F64 => types::F64,
+        VarKind::Dynamic => types::I64,
+    }
+}
+
 struct Codegen {
     module: ObjectModule,
     rt: RuntimeFuncs,
     scopes: Vec<HashMap<String, Option<(Variable, VarKind)>>>,
     var_kinds: HashMap<crate::ast::BindingId, VarKind>,
+    funcs: HashMap<String, CompiledFnInfo>,
+    current_ret: Option<VarKind>,
     loop_stack: Vec<(Block, Block, usize)>,
     block_terminated: bool,
 }
@@ -55,6 +70,8 @@ impl Codegen {
             scopes: vec![HashMap::new()],
             var_kinds: HashMap::new(),
             loop_stack: Vec::new(),
+            funcs: HashMap::new(),
+            current_ret: None,
             block_terminated: false,
         }
     }
@@ -118,7 +135,96 @@ impl Codegen {
         panic!("Compile error: Undefined variable '{name}'");
     }
 
+    fn make_fn_sig(&self, params: &[VarKind], ret: VarKind) -> Signature {
+        let mut sig = self.module.make_signature();
+        for &kind in params {
+            sig.params.push(AbiParam::new(cranelift_type(kind)));
+        }
+        sig.returns.push(AbiParam::new(cranelift_type(ret)));
+        sig
+    }
+
+    fn compile_function(&mut self, name: &str, params: &[Param], body: &[Stmt]) {
+        let (func_id, param_kinds, ret_kind) = {
+            let info = self.funcs.get(name).expect("Function must be declared");
+            (info.id, info.params.clone(), info.ret)
+        };
+
+        let mut ctx = self.module.make_context();
+        ctx.func.signature = self.make_fn_sig(&param_kinds, ret_kind);
+        let mut builder_ctx = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
+
+        let entry_block = builder.create_block();
+        builder.append_block_params_for_function_params(entry_block);
+        builder.switch_to_block(entry_block);
+        builder.seal_block(entry_block);
+
+        self.scopes = vec![HashMap::new()];
+        self.loop_stack.clear();
+        self.block_terminated = false;
+        self.current_ret = Some(ret_kind);
+
+        let incoming_params: Vec<Value> = builder.block_params(entry_block).to_vec();
+        for ((param, &kind), incoming) in params.iter().zip(&param_kinds).zip(incoming_params) {
+            let var = builder.declare_var(cranelift_type(kind));
+            builder.def_var(var, incoming);
+            self.initialize_var(&param.name, var, kind);
+        }
+
+        // Rejects `let` at function root scope if it collides with a parameter name
+        self.hoist_declarations(body);
+        for stmt in body {
+            self.compile_stmt(&mut builder, stmt);
+        }
+
+        if !self.block_terminated {
+            self.release_scopes_down_to(&mut builder, 0);
+            let default_ret = match ret_kind {
+                // Unreachable fallback when all branches already returned
+                VarKind::F64 => builder.ins().f64const(0.0),
+                VarKind::Dynamic => builder.ins().iconst(types::I64, 0),
+            };
+            builder.ins().return_(&[default_ret]);
+        }
+
+        builder.finalize(self.module.target_config());
+        self.module.define_function(func_id, &mut ctx).unwrap();
+    }
+
     fn compile_main(&mut self, stmts: &[Stmt]) {
+        let analysis = analyze_program(stmts);
+        self.var_kinds = analysis.var_kinds;
+
+        // 1. Declare all top-level functions up front (forward calls & mutual recursion)
+        for stmt in stmts {
+            if let Stmt::FnDecl { name, .. } = stmt {
+                let sig_info = &analysis.fn_sigs[name];
+                let cl_sig = self.make_fn_sig(&sig_info.params, sig_info.ret);
+                let symbol = format!("__js_fn_{name}");
+                let id = self
+                    .module
+                    .declare_function(&symbol, Linkage::Local, &cl_sig)
+                    .unwrap();
+                self.funcs.insert(
+                    name.clone(),
+                    CompiledFnInfo {
+                        id,
+                        params: sig_info.params.clone(),
+                        ret: sig_info.ret,
+                    },
+                );
+            }
+        }
+
+        // 2. Compile each user function body
+        for stmt in stmts {
+            if let Stmt::FnDecl { name, params, body } = stmt {
+                self.compile_function(name, params, body);
+            }
+        }
+
+        // 3. Compile `main` (skipping function declarations)
         let mut main_sig = self.module.make_signature();
         main_sig.returns.push(AbiParam::new(types::I32));
         let main_id = self
@@ -135,10 +241,16 @@ impl Codegen {
         builder.switch_to_block(block);
         builder.seal_block(block);
 
-        self.var_kinds = collect_var_kinds(stmts);
+        self.scopes = vec![HashMap::new()];
+        self.loop_stack.clear();
+        self.block_terminated = false;
+        self.current_ret = None;
+
         self.hoist_declarations(stmts);
         for stmt in stmts {
-            self.compile_stmt(&mut builder, stmt);
+            if !matches!(stmt, Stmt::FnDecl { .. }) {
+                self.compile_stmt(&mut builder, stmt);
+            }
         }
 
         if !self.block_terminated {
