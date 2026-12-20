@@ -28,6 +28,10 @@ pub(super) struct RuntimeFuncs {
     pub(super) div_num_id: FuncId,
     pub(super) cmp_num_id: FuncId,
     pub(super) strict_eq_id: FuncId,
+    // C helpers backing `console.log` (kept as the intrinsic target after builtin objects land).
+    pub(super) console_log_sep_id: FuncId,
+    pub(super) print_f64_sep_id: FuncId,
+    pub(super) print_newline_id: FuncId,
 }
 
 impl RuntimeFuncs {
@@ -102,6 +106,25 @@ impl RuntimeFuncs {
             .declare_function("rt_print_f64", Linkage::Import, &print_f64_sig)
             .unwrap();
 
+        let mut log_sep_sig = module.make_signature();
+        log_sep_sig.params.push(AbiParam::new(types::I64));
+        log_sep_sig.params.push(AbiParam::new(types::I32));
+        let console_log_sep_id = module
+            .declare_function("rt_console_log_sep", Linkage::Import, &log_sep_sig)
+            .unwrap();
+
+        let mut print_f64_sep_sig = module.make_signature();
+        print_f64_sep_sig.params.push(AbiParam::new(types::F64));
+        print_f64_sep_sig.params.push(AbiParam::new(types::I32));
+        let print_f64_sep_id = module
+            .declare_function("rt_print_f64_sep", Linkage::Import, &print_f64_sep_sig)
+            .unwrap();
+
+        let print_newline_sig = module.make_signature();
+        let print_newline_id = module
+            .declare_function("rt_print_newline", Linkage::Import, &print_newline_sig)
+            .unwrap();
+
         Self {
             console_log_id,
             print_f64_id,
@@ -115,6 +138,9 @@ impl RuntimeFuncs {
             div_num_id,
             cmp_num_id,
             strict_eq_id,
+            console_log_sep_id,
+            print_f64_sep_id,
+            print_newline_id,
         }
     }
 }

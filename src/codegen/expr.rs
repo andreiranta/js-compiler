@@ -59,6 +59,14 @@ impl Codegen {
         builder.ins().symbol_value(types::I64, local_data)
     }
 
+    fn compile_args(&mut self, builder: &mut FunctionBuilder, args: &[Expr]) -> Vec<Val> {
+        let mut vals = Vec::with_capacity(args.len());
+        for arg in args {
+            vals.push(self.compile_expr(builder, arg));
+        }
+        vals
+    }
+
     pub(super) fn compile_expr(&mut self, builder: &mut FunctionBuilder, expr: &Expr) -> Val {
         match expr {
             Expr::Int(n) => Val::F64(builder.ins().f64const(*n as f64)),
@@ -156,22 +164,57 @@ impl Codegen {
                 self.emit_release(builder, rhs_tagged);
                 Val::Dyn(result)
             }
-            Expr::ConsoleLog(arg) => {
-                match self.compile_expr(builder, arg) {
-                    Val::F64(v) => {
-                        let callee = self
-                            .module
-                            .declare_func_in_func(self.rt.print_f64_id, builder.func);
-                        builder.ins().call(callee, &[v]);
-                    }
-                    Val::Dyn(val) => {
-                        let log_callee = self
-                            .module
-                            .declare_func_in_func(self.rt.console_log_id, builder.func);
-                        builder.ins().call(log_callee, &[val]);
-                        self.emit_release(builder, val);
+            // TEMPORARY: Dedicated lowering until `console.log` resolves as a builtin function
+            // intrinsic (which will still lower direct calls straight to rt_print_* / rt_console_log*
+            // after `compile_args` to avoid boxing F64 args or allocating an args array).
+            Expr::ConsoleLog(args) => {
+                let vals = self.compile_args(builder, args);
+
+                if vals.is_empty() {
+                    let callee = self
+                        .module
+                        .declare_func_in_func(self.rt.print_newline_id, builder.func);
+                    builder.ins().call(callee, &[]);
+                } else {
+                    let last_idx = vals.len() - 1;
+                    for (idx, val) in vals.into_iter().enumerate() {
+                        let is_last = idx == last_idx;
+                        match val {
+                            Val::F64(v) => {
+                                if is_last {
+                                    let callee = self
+                                        .module
+                                        .declare_func_in_func(self.rt.print_f64_id, builder.func);
+                                    builder.ins().call(callee, &[v]);
+                                } else {
+                                    let sep = builder.ins().iconst(types::I32, b' ' as i64);
+                                    let callee = self.module.declare_func_in_func(
+                                        self.rt.print_f64_sep_id,
+                                        builder.func,
+                                    );
+                                    builder.ins().call(callee, &[v, sep]);
+                                }
+                            }
+                            Val::Dyn(v) => {
+                                if is_last {
+                                    let callee = self
+                                        .module
+                                        .declare_func_in_func(self.rt.console_log_id, builder.func);
+                                    builder.ins().call(callee, &[v]);
+                                } else {
+                                    let sep = builder.ins().iconst(types::I32, b' ' as i64);
+                                    let callee = self.module.declare_func_in_func(
+                                        self.rt.console_log_sep_id,
+                                        builder.func,
+                                    );
+                                    builder.ins().call(callee, &[v, sep]);
+                                }
+                                self.emit_release(builder, v);
+                            }
+                        }
                     }
                 }
+
                 Val::Dyn(builder.ins().iconst(types::I64, 0))
             }
             Expr::Logical { left, op, right } => {
@@ -268,9 +311,9 @@ impl Codegen {
                     );
                 }
 
-                let mut arg_vals = Vec::with_capacity(args.len());
-                for (arg_expr, param_kind) in args.iter().zip(&param_kinds) {
-                    let val = self.compile_expr(builder, arg_expr);
+                let evaluated = self.compile_args(builder, args);
+                let mut arg_vals = Vec::with_capacity(evaluated.len());
+                for (val, param_kind) in evaluated.into_iter().zip(&param_kinds) {
                     let raw = match param_kind {
                         VarKind::F64 => match val {
                             Val::F64(v) => v,

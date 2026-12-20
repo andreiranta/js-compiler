@@ -6,43 +6,43 @@
 #include "memory.h"
 #include "tags.h"
 
-void rt_print_f64(double v) {
+// Internal writers used by both single- and multi-arg console.log calls.
+// These will back the built-in `console.log` function implementation once
+// read-only builtin objects and methods are in place.
+static void write_f64(double v) {
     if (isnan(v)) {
-        printf("NaN\n");
+        fputs("NaN", stdout);
     } else if (isinf(v)) {
-        printf(v > 0 ? "Infinity\n" : "-Infinity\n");
+        fputs(v > 0 ? "Infinity" : "-Infinity", stdout);
     } else if (v == 0.0) {
-        printf("0\n");
+        putchar('0');
     } else {
-        printf("%.15g\n", v);
+        printf("%.15g", v);
     }
 }
 
-void rt_console_log(int64_t value) {
+static void write_value(int64_t value) {
     // guard temporary 0 placeholder returned by console.log()
     if (value == 0) {
-        puts("undefined"); // undifined like in js
+        fputs("undefined", stdout);
         return;
     }
-    //* last bit signifies if we deal with a value or a reference (pointer to the heap)
-    //* if it's 1 we have a value (32bit max size), otherwise is 0 (pointers always end with 0 because they are multiple of 8)
-    //! rn we only support i32, when we add other tipes, 63bit buffer will decrease so we have more check bits for other types
-    int passMode = (value & 1); // LSB
+
+    int passMode = (value & 1);
     if (passMode == PASS_BY_VALUE) {
         uint8_t tag = (uint8_t)(value & TAG_MASK);
         switch (tag) {
             case TAG_I32: {
                 int32_t num = (int32_t)(value >> 32);
-                printf("%d\n", num);
+                printf("%d", num);
                 break;
             }
             case TAG_BOOL: {
-                char* boolStr = (value >> 32) ? "true" : "false";
-                printf("%s\n", boolStr);
+                fputs((value >> 32) ? "true" : "false", stdout);
                 break;
             }
             default:
-                puts("Unknown type tag");
+                fputs("Unknown type tag", stdout);
                 break;
         }
     } else {
@@ -50,15 +50,14 @@ void rt_console_log(int64_t value) {
         switch (hdr->type) {
             case OBJ_HEAP_NUMBER: {
                 double num = ((ObjHeapNumber *)hdr)->value;
-                // this diverges from js standard implementation, as valus such as 0.300..004 are rounded. When switching the runtime to Rust
+                // this diverges from js standard implementation, as values such as 0.300..004 are rounded. When switching the runtime to Rust
                 // it should hopefully be automatically fixed
-                rt_print_f64(num);
+                write_f64(num);
                 break;
             }
             case OBJ_STRING: {
                 ObjString *str = (ObjString *)hdr;
                 fwrite(str->data, 1, str->length, stdout);
-                putchar('\n');
                 break;
             }
             default:
@@ -66,4 +65,28 @@ void rt_console_log(int64_t value) {
                 break;
         }
     }
+}
+
+void rt_print_f64(double v) {
+    write_f64(v);
+    putchar('\n');
+}
+
+void rt_print_f64_sep(double v, int32_t trailing) {
+    write_f64(v);
+    putchar(trailing);
+}
+
+void rt_console_log(int64_t value) {
+    write_value(value);
+    putchar('\n');
+}
+
+void rt_console_log_sep(int64_t value, int32_t trailing) {
+    write_value(value);
+    putchar(trailing);
+}
+
+void rt_print_newline(void) {
+    putchar('\n');
 }

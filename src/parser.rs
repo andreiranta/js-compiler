@@ -1,5 +1,9 @@
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression, ForStatementInit, LogicalOperator, SimpleAssignmentTarget, Statement, UnaryOperator, UpdateOperator, VariableDeclaration};
+use oxc_ast::ast::{
+    Argument, AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression,
+    ForStatementInit, LogicalOperator, SimpleAssignmentTarget, Statement, UnaryOperator,
+    UpdateOperator, VariableDeclaration,
+};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
@@ -168,6 +172,17 @@ fn number_expr(val: f64) -> Expr {
     }
 }
 
+fn deal_with_call_args(args: &[Argument<'_>], context: &str) -> Vec<Expr> {
+    args.iter()
+        .map(|arg| {
+            let expr = arg
+                .as_expression()
+                .unwrap_or_else(|| panic!("Spread arguments are not supported in {context} yet"));
+            deal_with_expr(expr)
+        })
+        .collect()
+}
+
 fn deal_with_expr(expr: &Expression) -> Expr {
     match expr {
         Expression::NumericLiteral(lit) => number_expr(lit.value),
@@ -228,33 +243,22 @@ fn deal_with_expr(expr: &Expression) -> Expr {
         }
         Expression::Identifier(ident) => Expr::Ident(ident.name.to_string()),
         Expression::CallExpression(call) => {
+            // TEMPORARY: Special-cased until `console` is a read-only builtin object and
+            // `console.log` resolves like any other function call backed by a builtin implementation.
             if let Expression::StaticMemberExpression(member) = &call.callee {
                 if let Expression::Identifier(obj) = &member.object {
                     if obj.name == "console" && member.property.name == "log" {
-                        if call.arguments.is_empty() {
-                            panic!("console.log requires at least one argument");
-                        }
-                        let arg = call.arguments[0]
-                            .as_expression()
-                            .expect("console.log requires an argument");
-                        return Expr::ConsoleLog(Box::new(deal_with_expr(arg)));
+                        return Expr::ConsoleLog(deal_with_call_args(
+                            &call.arguments,
+                            "console.log",
+                        ));
                     }
                 }
             }
             if let Expression::Identifier(ident) = &call.callee {
-                let args = call
-                    .arguments
-                    .iter()
-                    .map(|arg| {
-                        let expr = arg
-                            .as_expression()
-                            .expect("Spread arguments are not supported yet");
-                        deal_with_expr(expr)
-                    })
-                    .collect();
                 return Expr::Call {
                     name: ident.name.to_string(),
-                    args,
+                    args: deal_with_call_args(&call.arguments, "function calls"),
                 };
             }
             panic!("Unsupported function call");

@@ -173,8 +173,15 @@ impl<'a> VarKindCollector<'a> {
         match expr {
             Expr::Int(_) | Expr::Float(_) => true,
             Expr::Bool(_) | Expr::Str(_) => false,
-            Expr::Not(inner) | Expr::ConsoleLog(inner) => {
+            Expr::Not(inner) => {
                 self.visit_expr_ignored(inner.as_ref());
+                false
+            }
+            // TEMPORARY: Remove once `console.log` goes through normal builtin call resolution.
+            Expr::ConsoleLog(args) => {
+                for arg in args {
+                    self.visit_expr_ignored(arg);
+                }
                 false
             }
             Expr::Ident(name) => {
