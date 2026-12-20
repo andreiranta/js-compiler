@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 use cranelift_codegen::ir::{AbiParam, Block, InstBuilder, types};
@@ -17,10 +18,10 @@ mod stmt;
 
 use runtime::RuntimeFuncs;
 
-pub fn compile_to_binary(stmts: &[Stmt], output_path: &str) {
+pub fn compile_to_binary(stmts: &[Stmt], output_path: &str, keep_obj: bool, debug_memory: bool) {
     let mut codegen = Codegen::new();
     codegen.compile_main(stmts);
-    codegen.emit_and_link(output_path);
+    codegen.emit_and_link(output_path, keep_obj, debug_memory);
 }
 
 struct Codegen {
@@ -151,13 +152,17 @@ impl Codegen {
         self.module.define_function(main_id, &mut ctx).unwrap();
     }
 
-    fn emit_and_link(self, output_path: &str) {
+    fn emit_and_link(self, output_path: &str, keep_obj: bool, debug_memory: bool) {
+        let parent_path = match Path::new(output_path).parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_str().unwrap_or("."),
+            _ => ".",
+        };
         let obj_bytes = self.module.finish().emit().unwrap();
-        let object_path = format!("{output_path}.o");
+        let object_path = format!("{parent_path}/output.o");
         fs::write(&object_path, obj_bytes).unwrap();
 
         let mut command = Command::new("cc");
-        if std::env::var_os("DEBUG_MEM").is_some() {
+        if debug_memory {
             command.arg("-g");
             command.arg("-DDEBUG_MEM");
         }
@@ -169,6 +174,8 @@ impl Codegen {
             .status()
             .unwrap();
         assert!(status.success());
-        fs::remove_file(&object_path).unwrap();
+        if !keep_obj {
+            fs::remove_file(&object_path).unwrap();
+        }
     }
 }

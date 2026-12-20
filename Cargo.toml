@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+clap_complete = "4.6.12"
 cranelift-codegen = "0.138.1"
 cranelift-frontend = "0.138.1"
 cranelift-module = "0.138.1"
