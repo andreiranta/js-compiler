@@ -13,7 +13,9 @@ use super::expr::Val;
 pub(super) const TAG_MASK: i64 = 0xFF;
 pub(super) const TAG_I32: i64 = 0x01;
 pub(super) const TAG_BOOL: i64 = 0x03;
-pub(super) const OBJ_STRING: u32 = 2;
+pub(super) const OBJ_STRING: u16 = 2;
+pub(super) const ARR_LEN_OFFSET: i32 = 8;
+pub(super) const ARR_DATA_OFFSET: i32 = 24;
 
 pub(super) struct RuntimeFuncs {
     pub(super) console_log_id: FuncId,
@@ -32,6 +34,18 @@ pub(super) struct RuntimeFuncs {
     pub(super) console_log_sep_id: FuncId,
     pub(super) print_f64_sep_id: FuncId,
     pub(super) print_newline_id: FuncId,
+    pub(super) array_new_f64_id: FuncId,
+    pub(super) array_new_dyn_id: FuncId,
+    pub(super) array_new_undef_id: FuncId,
+    pub(super) array_new_undef_dyn_id: FuncId,
+    pub(super) array_push_f64_id: FuncId,
+    pub(super) array_push_dyn_id: FuncId,
+    pub(super) array_push_dyn_checked_id: FuncId,
+    pub(super) get_length_id: FuncId,
+    pub(super) array_get_dyn_id: FuncId,
+    pub(super) array_set_dyn_id: FuncId,
+    pub(super) bounds_error_id: FuncId,
+    pub(super) check_index_dyn_id: FuncId,
 }
 
 impl RuntimeFuncs {
@@ -125,6 +139,87 @@ impl RuntimeFuncs {
             .declare_function("rt_print_newline", Linkage::Import, &print_newline_sig)
             .unwrap();
 
+        let mut arr_new_sig = module.make_signature();
+        arr_new_sig.params.push(AbiParam::new(types::I32));
+        arr_new_sig.returns.push(AbiParam::new(types::I64));
+        let array_new_f64_id = module
+            .declare_function("rt_array_new_f64", Linkage::Import, &arr_new_sig)
+            .unwrap();
+        let array_new_dyn_id = module
+            .declare_function("rt_array_new_dyn", Linkage::Import, &arr_new_sig)
+            .unwrap();
+
+        let mut arr_undef_sig = module.make_signature();
+        arr_undef_sig.params.push(AbiParam::new(types::F64));
+        arr_undef_sig.returns.push(AbiParam::new(types::I64));
+        let array_new_undef_id = module
+            .declare_function("rt_array_new_undef", Linkage::Import, &arr_undef_sig)
+            .unwrap();
+
+        let mut arr_undef_dyn_sig = module.make_signature();
+        arr_undef_dyn_sig.params.push(AbiParam::new(types::I64));
+        arr_undef_dyn_sig.returns.push(AbiParam::new(types::I64));
+        let array_new_undef_dyn_id = module
+            .declare_function("rt_array_new_undef_dyn", Linkage::Import, &arr_undef_dyn_sig)
+            .unwrap();
+
+        let mut push_f64_sig = module.make_signature();
+        push_f64_sig.params.push(AbiParam::new(types::I64));
+        push_f64_sig.params.push(AbiParam::new(types::F64));
+        push_f64_sig.returns.push(AbiParam::new(types::F64));
+        let array_push_f64_id = module
+            .declare_function("rt_array_push_f64", Linkage::Import, &push_f64_sig)
+            .unwrap();
+
+        let mut push_dyn_sig = module.make_signature();
+        push_dyn_sig.params.push(AbiParam::new(types::I64));
+        push_dyn_sig.params.push(AbiParam::new(types::I64));
+        push_dyn_sig.returns.push(AbiParam::new(types::F64));
+        let array_push_dyn_id = module
+            .declare_function("rt_array_push_dyn", Linkage::Import, &push_dyn_sig)
+            .unwrap();
+        let array_push_dyn_checked_id = module
+            .declare_function("rt_array_push_dyn_checked", Linkage::Import, &push_dyn_sig)
+            .unwrap();
+
+        let mut get_len_sig = module.make_signature();
+        get_len_sig.params.push(AbiParam::new(types::I64));
+        get_len_sig.returns.push(AbiParam::new(types::F64));
+        let get_length_id = module
+            .declare_function("rt_get_length", Linkage::Import, &get_len_sig)
+            .unwrap();
+
+        let mut arr_get_dyn_sig = module.make_signature();
+        arr_get_dyn_sig.params.push(AbiParam::new(types::I64));
+        arr_get_dyn_sig.params.push(AbiParam::new(types::I64));
+        arr_get_dyn_sig.returns.push(AbiParam::new(types::I64));
+        let array_get_dyn_id = module
+            .declare_function("rt_array_get_dyn", Linkage::Import, &arr_get_dyn_sig)
+            .unwrap();
+
+        let mut arr_set_dyn_sig = module.make_signature();
+        arr_set_dyn_sig.params.push(AbiParam::new(types::I64));
+        arr_set_dyn_sig.params.push(AbiParam::new(types::I64));
+        arr_set_dyn_sig.params.push(AbiParam::new(types::I64));
+        let array_set_dyn_id = module
+            .declare_function("rt_array_set_dyn", Linkage::Import, &arr_set_dyn_sig)
+            .unwrap();
+
+        let mut bounds_err_sig = module.make_signature();
+        bounds_err_sig.params.push(AbiParam::new(types::F64));
+        bounds_err_sig.params.push(AbiParam::new(types::I32));
+        let bounds_error_id = module
+            .declare_function("rt_bounds_error", Linkage::Import, &bounds_err_sig)
+            .unwrap();
+
+        let mut check_idx_dyn_sig = module.make_signature();
+        check_idx_dyn_sig.params.push(AbiParam::new(types::I64));
+        check_idx_dyn_sig.params.push(AbiParam::new(types::I32));
+        check_idx_dyn_sig.returns.push(AbiParam::new(types::I32));
+        let check_index_dyn_id = module
+            .declare_function("rt_check_index_dyn", Linkage::Import, &check_idx_dyn_sig)
+            .unwrap();
+
         Self {
             console_log_id,
             print_f64_id,
@@ -141,6 +236,18 @@ impl RuntimeFuncs {
             console_log_sep_id,
             print_f64_sep_id,
             print_newline_id,
+            array_new_f64_id,
+            array_new_dyn_id,
+            array_new_undef_id,
+            array_new_undef_dyn_id,
+            array_push_f64_id,
+            array_push_dyn_id,
+            array_push_dyn_checked_id,
+            get_length_id,
+            array_get_dyn_id,
+            array_set_dyn_id,
+            bounds_error_id,
+            check_index_dyn_id,
         }
     }
 }
@@ -181,14 +288,15 @@ impl Codegen {
     }
 
     pub(super) fn emit_release_val(&mut self, builder: &mut FunctionBuilder, val: Val) {
-        if let Val::Dyn(v) = val {
-            self.emit_release(builder, v);
+        match val {
+            Val::F64(_) => {}
+            Val::ArrF64(v) | Val::ArrDyn(v) | Val::Dyn(v) => self.emit_release(builder, v),
         }
     }
 
     pub(super) fn val_to_dyn(&mut self, builder: &mut FunctionBuilder, val: Val) -> Value {
         match val {
-            Val::Dyn(v) => v,
+            Val::Dyn(v) | Val::ArrF64(v) | Val::ArrDyn(v) => v,
             Val::F64(v) => {
                 let callee = self
                     .module

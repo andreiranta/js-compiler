@@ -14,9 +14,15 @@ typedef enum {
     OBJ_ARRAY  = 3,
 } ObjType;
 
+typedef enum {
+    ARR_F64 = 1,
+    ARR_DYN = 2,
+} ArrayElemKind;
+
 typedef struct {
     uint32_t refcount; // STATIC_REFCOUNT for immortal .rodata literals
-    uint32_t type;     // ObjType
+    uint16_t type;     // ObjType
+    uint16_t flags;    // 0 for now; reserved for future FROZEN / SHARED flags
 } ObjHeader;
 
 // memory definitions
@@ -34,6 +40,15 @@ typedef struct {
     ObjHeader header; // 8 bytes
     double value;     // 8 bytes, offset 8
 } ObjHeapNumber;
+
+// strictly dense, contiguous array; elem_kind is fixed at allocation
+typedef struct {
+    ObjHeader header;  // 8 bytes
+    uint32_t length;   // offset 8
+    uint32_t capacity; // offset 12
+    uint8_t elem_kind; // offset 16 (ArrayElemKind)
+    void *data;        // offset 24 (double* for ARR_F64, int64_t* for ARR_DYN)
+} ObjArray;
 
 // when a value / data type is subscribed to, we can increase the refcount (preventing it from being freed)
 void rt_retain(int64_t val);
@@ -54,5 +69,19 @@ int64_t rt_div_num(int64_t lhs, int64_t rhs);
 int8_t  rt_cmp_num(int64_t lhs, int64_t rhs, int32_t op);
 
 int8_t rt_strict_eq(int64_t lhs, int64_t rhs);
+
+// array operations (v1: ARR_F64 + ARR_DYN, strict bounds checks)
+int64_t  rt_array_new_f64(uint32_t length);
+int64_t  rt_array_new_dyn(uint32_t length);
+int64_t  rt_array_new_undef(double length);
+int64_t  rt_array_new_undef_dyn(int64_t len_val);
+double   rt_array_push_f64(int64_t arr_val, double item);
+double   rt_array_push_dyn(int64_t arr_val, int64_t item);
+double   rt_array_push_dyn_checked(int64_t arr_val, int64_t item);
+double   rt_get_length(int64_t obj_val);
+int64_t  rt_array_get_dyn(int64_t arr_val, int64_t idx_val);
+void     rt_array_set_dyn(int64_t arr_val, int64_t idx_val, int64_t item_val);
+void     rt_bounds_error(double idx, uint32_t length);
+uint32_t rt_check_index_dyn(int64_t idx_val, uint32_t length);
 
 #endif

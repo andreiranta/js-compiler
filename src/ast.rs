@@ -2,6 +2,9 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BindingId(pub usize);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ArraySiteId(pub usize);
+
 #[derive(Debug)]
 pub enum Stmt {
     Expr(Expr),
@@ -91,7 +94,35 @@ pub enum Expr {
     Call {
         name: String,
         args: Vec<Expr>,
-    }
+    },
+    ArrayLit {
+        site: ArraySiteId,
+        elements: Vec<Expr>,
+    },
+    NewArray {
+        site: ArraySiteId,
+        length: Box<Expr>,
+    },
+    Index {
+        object: Box<Expr>,
+        index: Box<Expr>,
+    },
+    IndexAssign {
+        object: Box<Expr>,
+        index: Box<Expr>,
+        value: Box<Expr>,
+    },
+    // TEMPORARY: Direct member/method nodes until objects and read-only
+    // builtin descriptors (e.g., `Array`, `console`, `globalThis`) land.
+    Member {
+        object: Box<Expr>,
+        prop: String,
+    },
+    MethodCall {
+        object: Box<Expr>,
+        method: String,
+        args: Vec<Expr>,
+    },
 }
 
 #[derive(Debug)]

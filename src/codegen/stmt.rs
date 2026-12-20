@@ -30,13 +30,23 @@ impl Codegen {
                     VarKind::F64 => {
                         let raw = match val {
                             Val::F64(v) => v,
-                            Val::Dyn(_) => {
-                                unreachable!("Pre-pass guaranteed numeric init for '{name}'")
-                            }
+                            _ => unreachable!("Pre-pass guaranteed numeric init for '{name}'"),
                         };
                         let var = builder.declare_var(types::F64);
                         builder.def_var(var, raw);
                         self.initialize_var(name, var, VarKind::F64);
+                    }
+                    VarKind::ArrF64 | VarKind::ArrDyn => {
+                        let ptr = match (kind, val) {
+                            (VarKind::ArrF64, Val::ArrF64(v))
+                            | (VarKind::ArrDyn, Val::ArrDyn(v)) => v,
+                            _ => {
+                                unreachable!("Pre-pass guaranteed matching array init for '{name}'")
+                            }
+                        };
+                        let var = builder.declare_var(types::I64);
+                        builder.def_var(var, ptr);
+                        self.initialize_var(name, var, kind);
                     }
                     VarKind::Dynamic => {
                         let tagged = self.val_to_dyn(builder, val);
@@ -224,17 +234,23 @@ impl Codegen {
                 let ret_val = match (expr, ret_kind) {
                     (Some(e), VarKind::F64) => match self.compile_expr(builder, e) {
                         Val::F64(v) => v,
-                        Val::Dyn(_) => {
-                            unreachable!("Analysis guaranteed numeric return value")
-                        }
+                        _ => unreachable!("Analysis guaranteed numeric return value"),
+                    },
+                    (Some(e), VarKind::ArrF64) => match self.compile_expr(builder, e) {
+                        Val::ArrF64(v) => v,
+                        _ => unreachable!("Analysis guaranteed ArrF64 return value"),
+                    },
+                    (Some(e), VarKind::ArrDyn) => match self.compile_expr(builder, e) {
+                        Val::ArrDyn(v) => v,
+                        _ => unreachable!("Analysis guaranteed ArrDyn return value"),
                     },
                     (Some(e), VarKind::Dynamic) => {
                         let val = self.compile_expr(builder, e);
                         self.val_to_dyn(builder, val)
                     }
                     (None, VarKind::Dynamic) => builder.ins().iconst(types::I64, 0),
-                    (None, VarKind::F64) => {
-                        unreachable!("Analysis cannot infer F64 return with bare `return;`")
+                    (None, _) => {
+                        unreachable!("Analysis cannot infer non-Dynamic return with bare `return;`")
                     }
                 };
                 self.release_scopes_down_to(builder, 0);

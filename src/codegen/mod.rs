@@ -10,7 +10,7 @@ use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
 use crate::analysis::{VarKind, analyze_program};
-use crate::ast::{Param, Stmt};
+use crate::ast::{ArraySiteId, Param, Stmt};
 
 mod expr;
 mod runtime;
@@ -33,7 +33,7 @@ struct CompiledFnInfo {
 fn cranelift_type(kind: VarKind) -> types::Type {
     match kind {
         VarKind::F64 => types::F64,
-        VarKind::Dynamic => types::I64,
+        VarKind::ArrF64 | VarKind::ArrDyn | VarKind::Dynamic => types::I64,
     }
 }
 
@@ -46,6 +46,7 @@ struct Codegen {
     current_ret: Option<VarKind>,
     loop_stack: Vec<(Block, Block, usize)>,
     block_terminated: bool,
+    array_sites: HashMap<ArraySiteId, VarKind>,
 }
 
 impl Codegen {
@@ -73,6 +74,7 @@ impl Codegen {
             funcs: HashMap::new(),
             current_ret: None,
             block_terminated: false,
+            array_sites: HashMap::new(),
         }
     }
 
@@ -98,7 +100,7 @@ impl Codegen {
             .rev()
             .flat_map(|scope| {
                 scope.values().filter_map(|entry| match *entry {
-                    Some((var, VarKind::Dynamic)) => Some(var),
+                    Some((var, kind)) if kind.is_rc() => Some(var),
                     _ => None,
                 })
             })
@@ -183,7 +185,9 @@ impl Codegen {
             let default_ret = match ret_kind {
                 // Unreachable fallback when all branches already returned
                 VarKind::F64 => builder.ins().f64const(0.0),
-                VarKind::Dynamic => builder.ins().iconst(types::I64, 0),
+                VarKind::ArrF64 | VarKind::ArrDyn | VarKind::Dynamic => {
+                    builder.ins().iconst(types::I64, 0)
+                }
             };
             builder.ins().return_(&[default_ret]);
         }
@@ -195,6 +199,7 @@ impl Codegen {
     fn compile_main(&mut self, stmts: &[Stmt]) {
         let analysis = analyze_program(stmts);
         self.var_kinds = analysis.var_kinds;
+        self.array_sites = analysis.array_sites;
 
         // 1. Declare all top-level functions up front (forward calls & mutual recursion)
         for stmt in stmts {

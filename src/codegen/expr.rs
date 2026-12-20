@@ -1,5 +1,5 @@
-use cranelift_codegen::ir::condcodes::FloatCC;
-use cranelift_codegen::ir::{InstBuilder, Value, types};
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Value, types};
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::{DataDescription, Module};
 
@@ -7,12 +7,70 @@ use crate::analysis::VarKind;
 use crate::ast::{BinOp, Expr, LogicalOp, UpdateOp};
 
 use super::Codegen;
-use super::runtime::OBJ_STRING;
+use super::runtime::{ARR_DATA_OFFSET, ARR_LEN_OFFSET, OBJ_STRING};
 
 #[derive(Clone, Copy)]
 pub(super) enum Val {
     F64(Value),
+    ArrF64(Value),
+    ArrDyn(Value),
     Dyn(Value),
+}
+
+#[derive(Clone, Copy)]
+struct ExprVal {
+    val: Val,
+    owned: bool,
+}
+
+impl ExprVal {
+    fn owned(val: Val) -> Self {
+        Self { val, owned: true }
+    }
+
+    fn borrowed(val: Val) -> Self {
+        Self { val, owned: false }
+    }
+}
+
+// Conservative check: can evaluating `expr` reassign the local binding `target`?
+// NOTE: Functions currently cannot capture outer/local variables; once closures
+// or captured mutable bindings exist, `Call` and `MethodCall` must return `true`
+// (or inspect capture sets).
+fn expr_mutates_var(expr: &Expr, target: &str) -> bool {
+    match expr {
+        Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Ident(_) => false,
+        Expr::Not(inner) => expr_mutates_var(inner, target),
+        Expr::Assign { name, value } => name == target || expr_mutates_var(value, target),
+        Expr::Update { name, .. } => name == target,
+        Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
+            expr_mutates_var(left, target) || expr_mutates_var(right, target)
+        }
+        Expr::ConsoleLog(args) | Expr::Call { args, .. } => {
+            args.iter().any(|arg| expr_mutates_var(arg, target))
+        }
+        Expr::ArrayLit { elements, .. } => {
+            elements.iter().any(|elem| expr_mutates_var(elem, target))
+        }
+        Expr::NewArray { length, .. } => expr_mutates_var(length, target),
+        Expr::Index { object, index } => {
+            expr_mutates_var(object, target) || expr_mutates_var(index, target)
+        }
+        Expr::IndexAssign {
+            object,
+            index,
+            value,
+        } => {
+            expr_mutates_var(object, target)
+                || expr_mutates_var(index, target)
+                || expr_mutates_var(value, target)
+        }
+        Expr::Member { object, .. } => expr_mutates_var(object, target),
+        Expr::MethodCall { object, args, .. } => {
+            expr_mutates_var(object, target)
+                || args.iter().any(|arg| expr_mutates_var(arg, target))
+        }
+    }
 }
 
 fn emit_f64_cmp(builder: &mut FunctionBuilder, op: BinOp, lhs: Value, rhs: Value) -> Value {
@@ -41,10 +99,11 @@ impl Codegen {
         let bytes = text.as_bytes();
         let len = u32::try_from(bytes.len()).expect("String literal exceeds u32::MAX");
         let mut raw = Vec::with_capacity(16 + bytes.len() + 1);
-        raw.extend_from_slice(&u32::MAX.to_ne_bytes());
-        raw.extend_from_slice(&OBJ_STRING.to_ne_bytes());
-        raw.extend_from_slice(&len.to_ne_bytes());
-        raw.extend_from_slice(&0u32.to_ne_bytes());
+        raw.extend_from_slice(&u32::MAX.to_ne_bytes());   // 0..4:   refcount
+        raw.extend_from_slice(&OBJ_STRING.to_ne_bytes()); // 4..6:   type (u16)
+        raw.extend_from_slice(&0u16.to_ne_bytes());       // 6..8:   flags (u16)
+        raw.extend_from_slice(&len.to_ne_bytes());        // 8..12:  length (u32)
+        raw.extend_from_slice(&0u32.to_ne_bytes());       // 12..16: reserved (u32)
         raw.extend_from_slice(bytes);
         raw.push(0);
 
@@ -67,6 +126,89 @@ impl Codegen {
         vals
     }
 
+    fn compile_maybe_borrowed(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        expr: &Expr,
+        later: &[Expr],
+    ) -> ExprVal {
+        if let Expr::Ident(name) = expr {
+            if !later.iter().any(|e| expr_mutates_var(e, name)) {
+                let (var, kind) = self.resolve_var(name);
+                let val = builder.use_var(var);
+                return match kind {
+                    // `F64` has no RC; mark `owned: true` so boxing via `val_to_dyn`
+                    // still releases the temporary `ObjHeapNumber` it allocates.
+                    VarKind::F64 => ExprVal::owned(Val::F64(val)),
+                    VarKind::ArrF64 => ExprVal::borrowed(Val::ArrF64(val)),
+                    VarKind::ArrDyn => ExprVal::borrowed(Val::ArrDyn(val)),
+                    VarKind::Dynamic => ExprVal::borrowed(Val::Dyn(val)),
+                };
+            }
+        }
+        ExprVal::owned(self.compile_expr(builder, expr))
+    }
+
+    fn emit_array_elem_ptr(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        arr_ptr: Value,
+        idx_ev: ExprVal,
+    ) -> Value {
+        let len = builder
+            .ins()
+            .load(types::I32, MemFlagsData::new(), arr_ptr, ARR_LEN_OFFSET);
+        let idx_u32 = match idx_ev.val {
+            Val::F64(idx_f64) => {
+                // Round-trip via u32 rejects NaN, negatives, fractions, and > UINT32_MAX.
+                let truncated = builder.ins().fcvt_to_uint_sat(types::I32, idx_f64);
+                let round_trip = builder.ins().fcvt_from_uint(types::F64, truncated);
+                let is_exact = builder.ins().fcmp(FloatCC::Equal, idx_f64, round_trip);
+                let in_bounds = builder
+                    .ins()
+                    .icmp(IntCC::UnsignedLessThan, truncated, len);
+                let ok = builder.ins().band(is_exact, in_bounds);
+
+                let ok_bb = builder.create_block();
+                let err_bb = builder.create_block();
+                builder.set_cold_block(err_bb);
+                builder.ins().brif(ok, ok_bb, &[], err_bb, &[]);
+
+                builder.seal_block(err_bb);
+                builder.switch_to_block(err_bb);
+                let err_fn = self
+                    .module
+                    .declare_func_in_func(self.rt.bounds_error_id, builder.func);
+                builder.ins().call(err_fn, &[idx_f64, len]);
+                // rt_bounds_error calls exit(1); unreachable fallthrough edge satisfies Cranelift CFG.
+                builder.ins().jump(ok_bb, &[]);
+
+                builder.seal_block(ok_bb);
+                builder.switch_to_block(ok_bb);
+                truncated
+            }
+            other => {
+                let idx_dyn = self.val_to_dyn(builder, other);
+                let check_fn = self
+                    .module
+                    .declare_func_in_func(self.rt.check_index_dyn_id, builder.func);
+                let call = builder.ins().call(check_fn, &[idx_dyn, len]);
+                let checked = builder.inst_results(call)[0];
+                if idx_ev.owned {
+                    self.emit_release(builder, idx_dyn);
+                }
+                checked
+            }
+        };
+
+        let data_ptr = builder
+            .ins()
+            .load(types::I64, MemFlagsData::new(), arr_ptr, ARR_DATA_OFFSET);
+        let idx_u64 = builder.ins().uextend(types::I64, idx_u32);
+        let offset = builder.ins().ishl_imm_s(idx_u64, 3);
+        builder.ins().iadd(data_ptr, offset)
+    }
+
     pub(super) fn compile_expr(&mut self, builder: &mut FunctionBuilder, expr: &Expr) -> Val {
         match expr {
             Expr::Int(n) => Val::F64(builder.ins().f64const(*n as f64)),
@@ -86,6 +228,14 @@ impl Codegen {
                 let val = builder.use_var(var);
                 match kind {
                     VarKind::F64 => Val::F64(val),
+                    VarKind::ArrF64 => {
+                        self.emit_retain(builder, val);
+                        Val::ArrF64(val)
+                    }
+                    VarKind::ArrDyn => {
+                        self.emit_retain(builder, val);
+                        Val::ArrDyn(val)
+                    }
                     VarKind::Dynamic => {
                         self.emit_retain(builder, val);
                         Val::Dyn(val)
@@ -99,12 +249,28 @@ impl Codegen {
                     VarKind::F64 => {
                         let raw = match new_val {
                             Val::F64(v) => v,
-                            Val::Dyn(_) => {
-                                unreachable!("Pre-pass guaranteed numeric assign for '{name}'")
-                            }
+                            _ => unreachable!("Pre-pass guaranteed numeric assign for '{name}'"),
                         };
                         builder.def_var(var, raw);
                         Val::F64(raw)
+                    }
+                    VarKind::ArrF64 | VarKind::ArrDyn => {
+                        let ptr = match (kind, new_val) {
+                            (VarKind::ArrF64, Val::ArrF64(v))
+                            | (VarKind::ArrDyn, Val::ArrDyn(v)) => v,
+                            _ => unreachable!(
+                                "Pre-pass guaranteed matching array assign for '{name}'"
+                            ),
+                        };
+                        let old_val = builder.use_var(var);
+                        self.emit_retain(builder, ptr);
+                        self.emit_release(builder, old_val);
+                        builder.def_var(var, ptr);
+                        match kind {
+                            VarKind::ArrF64 => Val::ArrF64(ptr),
+                            VarKind::ArrDyn => Val::ArrDyn(ptr),
+                            _ => unreachable!(),
+                        }
                     }
                     VarKind::Dynamic => {
                         let tagged = self.val_to_dyn(builder, new_val);
@@ -166,9 +332,12 @@ impl Codegen {
             }
             // TEMPORARY: Dedicated lowering until `console.log` resolves as a builtin function
             // intrinsic (which will still lower direct calls straight to rt_print_* / rt_console_log*
-            // after `compile_args` to avoid boxing F64 args or allocating an args array).
+            // after argument evaluation to avoid boxing F64 args or allocating an args array).
             Expr::ConsoleLog(args) => {
-                let vals = self.compile_args(builder, args);
+                let mut vals = Vec::with_capacity(args.len());
+                for (idx, arg) in args.iter().enumerate() {
+                    vals.push(self.compile_maybe_borrowed(builder, arg, &args[idx + 1..]));
+                }
 
                 if vals.is_empty() {
                     let callee = self
@@ -177,9 +346,9 @@ impl Codegen {
                     builder.ins().call(callee, &[]);
                 } else {
                     let last_idx = vals.len() - 1;
-                    for (idx, val) in vals.into_iter().enumerate() {
+                    for (idx, ev) in vals.into_iter().enumerate() {
                         let is_last = idx == last_idx;
-                        match val {
+                        match ev.val {
                             Val::F64(v) => {
                                 if is_last {
                                     let callee = self
@@ -195,7 +364,7 @@ impl Codegen {
                                     builder.ins().call(callee, &[v, sep]);
                                 }
                             }
-                            Val::Dyn(v) => {
+                            Val::Dyn(v) | Val::ArrF64(v) | Val::ArrDyn(v) => {
                                 if is_last {
                                     let callee = self
                                         .module
@@ -209,7 +378,9 @@ impl Codegen {
                                     );
                                     builder.ins().call(callee, &[v, sep]);
                                 }
-                                self.emit_release(builder, v);
+                                if ev.owned {
+                                    self.emit_release(builder, v);
+                                }
                             }
                         }
                     }
@@ -224,6 +395,9 @@ impl Codegen {
                         let t = emit_f64_truthy(builder, f);
                         let tagged = self.val_to_dyn(builder, lhs);
                         (tagged, t)
+                    }
+                    Val::ArrF64(v) | Val::ArrDyn(v) => {
+                        (v, builder.ins().iconst(types::I8, 1))
                     }
                     Val::Dyn(v) => (v, self.is_truthy(builder, v)),
                 };
@@ -293,6 +467,9 @@ impl Codegen {
                             Val::Dyn(old_tagged)
                         }
                     }
+                    VarKind::ArrF64 | VarKind::ArrDyn => {
+                        unreachable!("Analysis widens updated array variables to Dynamic")
+                    }
                 }
             }
             Expr::Call { name, args } => {
@@ -317,9 +494,15 @@ impl Codegen {
                     let raw = match param_kind {
                         VarKind::F64 => match val {
                             Val::F64(v) => v,
-                            Val::Dyn(_) => {
-                                unreachable!("Analysis guaranteed numeric argument for '{name}'")
-                            }
+                            _ => unreachable!("Analysis guaranteed numeric argument for '{name}'"),
+                        },
+                        VarKind::ArrF64 => match val {
+                            Val::ArrF64(v) => v,
+                            _ => unreachable!("Analysis guaranteed ArrF64 argument for '{name}'"),
+                        },
+                        VarKind::ArrDyn => match val {
+                            Val::ArrDyn(v) => v,
+                            _ => unreachable!("Analysis guaranteed ArrDyn argument for '{name}'"),
                         },
                         VarKind::Dynamic => self.val_to_dyn(builder, val),
                     };
@@ -332,7 +515,307 @@ impl Codegen {
 
                 match ret_kind {
                     VarKind::F64 => Val::F64(res),
+                    VarKind::ArrF64 => Val::ArrF64(res),
+                    VarKind::ArrDyn => Val::ArrDyn(res),
                     VarKind::Dynamic => Val::Dyn(res),
+                }
+            }
+            Expr::ArrayLit { site, elements } => {
+                let kind = self
+                    .array_sites
+                    .get(site)
+                    .copied()
+                    .unwrap_or(VarKind::ArrDyn);
+                let vals = self.compile_args(builder, elements);
+                let len_val = builder.ins().iconst(types::I32, vals.len() as i64);
+
+                match kind {
+                    VarKind::ArrF64 => {
+                        let new_fn = self
+                            .module
+                            .declare_func_in_func(self.rt.array_new_f64_id, builder.func);
+                        let call = builder.ins().call(new_fn, &[len_val]);
+                        let arr_ptr = builder.inst_results(call)[0];
+                        if !vals.is_empty() {
+                            let data_ptr = builder.ins().load(
+                                types::I64,
+                                MemFlagsData::new(),
+                                arr_ptr,
+                                ARR_DATA_OFFSET,
+                            );
+                            for (idx, val) in vals.into_iter().enumerate() {
+                                let raw = match val {
+                                    Val::F64(f) => f,
+                                    _ => unreachable!("Analysis guaranteed ArrF64 literal elem"),
+                                };
+                                let off = i32::try_from(idx * 8)
+                                    .expect("Array literal offset exceeds i32::MAX");
+                                builder.ins().store(MemFlagsData::new(), raw, data_ptr, off);
+                            }
+                        }
+                        Val::ArrF64(arr_ptr)
+                    }
+                    VarKind::ArrDyn => {
+                        // Box elements before loading `data_ptr` so no C call runs while it is live.
+                        let mut dyn_vals = Vec::with_capacity(vals.len());
+                        for val in vals {
+                            dyn_vals.push(self.val_to_dyn(builder, val));
+                        }
+                        let new_fn = self
+                            .module
+                            .declare_func_in_func(self.rt.array_new_dyn_id, builder.func);
+                        let call = builder.ins().call(new_fn, &[len_val]);
+                        let arr_ptr = builder.inst_results(call)[0];
+                        if !dyn_vals.is_empty() {
+                            let data_ptr = builder.ins().load(
+                                types::I64,
+                                MemFlagsData::new(),
+                                arr_ptr,
+                                ARR_DATA_OFFSET,
+                            );
+                            for (idx, d) in dyn_vals.into_iter().enumerate() {
+                                let off = i32::try_from(idx * 8)
+                                    .expect("Array literal offset exceeds i32::MAX");
+                                builder.ins().store(MemFlagsData::new(), d, data_ptr, off);
+                            }
+                        }
+                        Val::ArrDyn(arr_ptr)
+                    }
+                    _ => unreachable!("Array literal site must resolve to ArrF64 or ArrDyn"),
+                }
+            }
+            Expr::NewArray { site: _, length } => {
+                let len_val = self.compile_expr(builder, length);
+                let arr_ptr = match len_val {
+                    Val::F64(f) => {
+                        let callee = self
+                            .module
+                            .declare_func_in_func(self.rt.array_new_undef_id, builder.func);
+                        let call = builder.ins().call(callee, &[f]);
+                        builder.inst_results(call)[0]
+                    }
+                    other => {
+                        let len_dyn = self.val_to_dyn(builder, other);
+                        let callee = self
+                            .module
+                            .declare_func_in_func(self.rt.array_new_undef_dyn_id, builder.func);
+                        let call = builder.ins().call(callee, &[len_dyn]);
+                        let ptr = builder.inst_results(call)[0];
+                        self.emit_release(builder, len_dyn);
+                        ptr
+                    }
+                };
+                Val::ArrDyn(arr_ptr)
+            }
+            Expr::Index { object, index } => {
+                let obj_ev =
+                    self.compile_maybe_borrowed(builder, object, std::slice::from_ref(index));
+                let idx_ev = self.compile_maybe_borrowed(builder, index, &[]);
+                match obj_ev.val {
+                    Val::ArrF64(arr_ptr) => {
+                        let elem_ptr = self.emit_array_elem_ptr(builder, arr_ptr, idx_ev);
+                        let elem =
+                            builder
+                                .ins()
+                                .load(types::F64, MemFlagsData::new(), elem_ptr, 0);
+                        if obj_ev.owned {
+                            self.emit_release(builder, arr_ptr);
+                        }
+                        Val::F64(elem)
+                    }
+                    Val::ArrDyn(arr_ptr) => {
+                        let elem_ptr = self.emit_array_elem_ptr(builder, arr_ptr, idx_ev);
+                        let elem =
+                            builder
+                                .ins()
+                                .load(types::I64, MemFlagsData::new(), elem_ptr, 0);
+                        self.emit_retain(builder, elem);
+                        if obj_ev.owned {
+                            self.emit_release(builder, arr_ptr);
+                        }
+                        Val::Dyn(elem)
+                    }
+                    other => {
+                        let obj_dyn = self.val_to_dyn(builder, other);
+                        let idx_dyn = self.val_to_dyn(builder, idx_ev.val);
+                        let callee = self
+                            .module
+                            .declare_func_in_func(self.rt.array_get_dyn_id, builder.func);
+                        let call = builder.ins().call(callee, &[obj_dyn, idx_dyn]);
+                        let elem = builder.inst_results(call)[0];
+                        if obj_ev.owned {
+                            self.emit_release(builder, obj_dyn);
+                        }
+                        if idx_ev.owned {
+                            self.emit_release(builder, idx_dyn);
+                        }
+                        Val::Dyn(elem)
+                    }
+                }
+            }
+            Expr::IndexAssign {
+                object,
+                index,
+                value,
+            } => {
+                let obj_val = self.compile_expr(builder, object);
+                let idx_val = self.compile_expr(builder, index);
+                let val = self.compile_expr(builder, value);
+
+                match obj_val {
+                    Val::ArrF64(arr_ptr) => {
+                        let raw = match val {
+                            Val::F64(f) => f,
+                            _ => unreachable!("Analysis guaranteed numeric assign into ArrF64"),
+                        };
+                        let elem_ptr = self.emit_array_elem_ptr(builder, arr_ptr, ExprVal::owned(idx_val));
+                        builder.ins().store(MemFlagsData::new(), raw, elem_ptr, 0);
+                        self.emit_release(builder, arr_ptr);
+                        Val::F64(raw)
+                    }
+                    Val::ArrDyn(arr_ptr) => {
+                        // Box before storing if `val` is F64 (transfers fresh rc=1 ref to slot while returning F64).
+                        let (new_elem, ret_val) = match val {
+                            Val::F64(f) => {
+                                let boxed = self.val_to_dyn(builder, val);
+                                (boxed, Val::F64(f))
+                            }
+                            Val::ArrF64(v) | Val::ArrDyn(v) | Val::Dyn(v) => {
+                                self.emit_retain(builder, v);
+                                (v, val)
+                            }
+                        };
+                        let elem_ptr = self.emit_array_elem_ptr(builder, arr_ptr, ExprVal::owned(idx_val));
+                        let old_elem = builder.ins().load(types::I64, MemFlagsData::new(), elem_ptr, 0);
+                        builder.ins().store(MemFlagsData::new(), new_elem, elem_ptr, 0);
+                        self.emit_release(builder, old_elem);
+                        self.emit_release(builder, arr_ptr);
+                        ret_val
+                    }
+                    other => {
+                        let obj_dyn = self.val_to_dyn(builder, other);
+                        let idx_dyn = self.val_to_dyn(builder, idx_val);
+                        let callee = self
+                            .module
+                            .declare_func_in_func(self.rt.array_set_dyn_id, builder.func);
+                        match val {
+                            Val::F64(f) => {
+                                let boxed = self.val_to_dyn(builder, val);
+                                builder.ins().call(callee, &[obj_dyn, idx_dyn, boxed]);
+                                self.emit_release(builder, boxed);
+                                self.emit_release(builder, obj_dyn);
+                                self.emit_release(builder, idx_dyn);
+                                Val::F64(f)
+                            }
+                            Val::ArrF64(v) | Val::ArrDyn(v) | Val::Dyn(v) => {
+                                // `rt_array_set_dyn` borrows `v`; caller retains ownership for return value.
+                                builder.ins().call(callee, &[obj_dyn, idx_dyn, v]);
+                                self.emit_release(builder, obj_dyn);
+                                self.emit_release(builder, idx_dyn);
+                                val
+                            }
+                        }
+                    }
+                }
+            }
+            // TEMPORARY: Only `.length` is supported until objects/builtins land.
+            Expr::Member { object, prop } => {
+                if prop != "length" {
+                    panic!(
+                        "Compile error: Unsupported property '{prop}' (only 'length' is supported yet)"
+                    );
+                }
+                let obj_ev = self.compile_maybe_borrowed(builder, object, &[]);
+                match obj_ev.val {
+                    Val::ArrF64(arr_ptr) | Val::ArrDyn(arr_ptr) => {
+                        let len_u32 = builder.ins().load(
+                            types::I32,
+                            MemFlagsData::new(),
+                            arr_ptr,
+                            ARR_LEN_OFFSET,
+                        );
+                        let len_f64 = builder.ins().fcvt_from_uint(types::F64, len_u32);
+                        if obj_ev.owned {
+                            self.emit_release(builder, arr_ptr);
+                        }
+                        Val::F64(len_f64)
+                    }
+                    other => {
+                        let obj_dyn = self.val_to_dyn(builder, other);
+                        let callee = self
+                            .module
+                            .declare_func_in_func(self.rt.get_length_id, builder.func);
+                        let call = builder.ins().call(callee, &[obj_dyn]);
+                        let len_f64 = builder.inst_results(call)[0];
+                        if obj_ev.owned {
+                            self.emit_release(builder, obj_dyn);
+                        }
+                        Val::F64(len_f64)
+                    }
+                }
+            }
+            // TEMPORARY: Only `.push(v)` is supported until objects/builtins land.
+            Expr::MethodCall {
+                object,
+                method,
+                args,
+            } => {
+                if method != "push" {
+                    panic!(
+                        "Compile error: Unsupported method '{method}' (only 'push' is supported yet)"
+                    );
+                }
+                if args.len() != 1 {
+                    panic!(
+                        "Compile error: Method 'push' expects 1 argument, got {}",
+                        args.len()
+                    );
+                }
+                let obj_ev = self.compile_maybe_borrowed(builder, object, args);
+                let mut evaluated = self.compile_args(builder, args);
+                let item_val = evaluated.pop().unwrap();
+
+                match obj_ev.val {
+                    Val::ArrF64(arr_ptr) => {
+                        let raw = match item_val {
+                            Val::F64(f) => f,
+                            _ => unreachable!("Analysis guaranteed numeric push into ArrF64"),
+                        };
+                        let callee = self
+                            .module
+                            .declare_func_in_func(self.rt.array_push_f64_id, builder.func);
+                        let call = builder.ins().call(callee, &[arr_ptr, raw]);
+                        let new_len = builder.inst_results(call)[0];
+                        if obj_ev.owned {
+                            self.emit_release(builder, arr_ptr);
+                        }
+                        Val::F64(new_len)
+                    }
+                    Val::ArrDyn(arr_ptr) => {
+                        let item_dyn = self.val_to_dyn(builder, item_val);
+                        let callee = self
+                            .module
+                            .declare_func_in_func(self.rt.array_push_dyn_id, builder.func);
+                        let call = builder.ins().call(callee, &[arr_ptr, item_dyn]);
+                        let new_len = builder.inst_results(call)[0];
+                        if obj_ev.owned {
+                            self.emit_release(builder, arr_ptr);
+                        }
+                        Val::F64(new_len)
+                    }
+                    other => {
+                        let obj_dyn = self.val_to_dyn(builder, other);
+                        let item_dyn = self.val_to_dyn(builder, item_val);
+                        let callee = self
+                            .module
+                            .declare_func_in_func(self.rt.array_push_dyn_checked_id, builder.func);
+                        let call = builder.ins().call(callee, &[obj_dyn, item_dyn]);
+                        let new_len = builder.inst_results(call)[0];
+                        if obj_ev.owned {
+                            self.emit_release(builder, obj_dyn);
+                        }
+                        Val::F64(new_len)
+                    }
                 }
             }
         }
@@ -403,6 +886,10 @@ impl Codegen {
             }
             _ => match self.compile_expr(builder, expr) {
                 Val::F64(f) => emit_f64_truthy(builder, f),
+                Val::ArrF64(v) | Val::ArrDyn(v) => {
+                    self.emit_release(builder, v);
+                    builder.ins().iconst(types::I8, 1)
+                }
                 Val::Dyn(v) => {
                     let truthy = self.is_truthy(builder, v);
                     self.emit_release(builder, v);

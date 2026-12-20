@@ -60,6 +60,29 @@ static void write_value(int64_t value) {
                 fwrite(str->data, 1, str->length, stdout);
                 break;
             }
+            case OBJ_ARRAY: {
+                ObjArray *arr = (ObjArray *)hdr;
+                putchar('[');
+                if (arr->elem_kind == ARR_F64) {
+                    double *items = (double *)arr->data;
+                    for (uint32_t i = 0; i < arr->length; i++) {
+                        if (i > 0) {
+                            fputs(", ", stdout);
+                        }
+                        write_f64(items[i]);
+                    }
+                } else {
+                    int64_t *items = (int64_t *)arr->data;
+                    for (uint32_t i = 0; i < arr->length; i++) {
+                        if (i > 0) {
+                            fputs(", ", stdout);
+                        }
+                        write_value(items[i]);
+                    }
+                }
+                putchar(']');
+                break;
+            }
             default:
                 fprintf(stderr, "Unknown object type: %u\n", hdr->type);
                 break;
