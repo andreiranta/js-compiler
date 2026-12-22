@@ -57,6 +57,10 @@ void rt_release(int64_t val);
 // dealing with javascript's schenanigans when it comes to truthy and falsy values
 int8_t rt_is_truthy_obj(int64_t val);
 
+int rt_is_object_ptr(int64_t val);
+double rt_to_double(int64_t val);
+uint64_t rt_track_alloc(void);
+
 int64_t rt_string_new(const char *bytes, uint32_t length);
 
 int64_t rt_number_new(double value);

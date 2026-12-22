@@ -9,12 +9,18 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
-use crate::analysis::{VarKind, analyze_program};
-use crate::ast::{ArraySiteId, Param, Stmt};
+use analysis::{VarKind, analyze_program};
+use ast::{ArraySiteId, Param, Stmt};
 
+mod array;
+mod bool;
+mod borrow;
+mod console;
 mod expr;
+mod number;
 mod runtime;
 mod stmt;
+mod string;
 
 use runtime::RuntimeFuncs;
 
@@ -41,7 +47,7 @@ struct Codegen {
     module: ObjectModule,
     rt: RuntimeFuncs,
     scopes: Vec<HashMap<String, Option<(Variable, VarKind)>>>,
-    var_kinds: HashMap<crate::ast::BindingId, VarKind>,
+    var_kinds: HashMap<ast::BindingId, VarKind>,
     funcs: HashMap<String, CompiledFnInfo>,
     current_ret: Option<VarKind>,
     loop_stack: Vec<(Block, Block, usize)>,
@@ -283,10 +289,16 @@ impl Codegen {
             command.arg("-g");
             command.arg("-DDEBUG_MEM");
         }
+        let runtime_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
         let status = command
             .arg("-O2")
             .arg(&object_path)
-            .args(["runtime/console.c", "runtime/memory.c", "-o"])
+            .arg(runtime_dir.join("memory.c"))
+            .arg(runtime_dir.join("number.c"))
+            .arg(runtime_dir.join("string.c"))
+            .arg(runtime_dir.join("array.c"))
+            .arg(runtime_dir.join("console.c"))
+            .arg("-o")
             .arg(output_path)
             .status()
             .unwrap();

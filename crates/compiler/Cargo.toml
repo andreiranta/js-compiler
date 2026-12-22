@@ -1,0 +1,16 @@
+[package]
+name = "compiler"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+path = "src/compiler.rs"
+
+[dependencies]
+ast = { path = "../ast" }
+analysis = { path = "../analysis" }
+cranelift-codegen = "0.138.1"
+cranelift-frontend = "0.138.1"
+cranelift-module = "0.138.1"
+cranelift-native = "0.138.1"
+cranelift-object = "0.138.1"

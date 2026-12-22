@@ -4,7 +4,7 @@ use cranelift_frontend::FunctionBuilder;
 use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
 
-use crate::ast::BinOp;
+use ast::BinOp;
 
 use super::Codegen;
 use super::expr::Val;
@@ -392,11 +392,5 @@ impl Codegen {
         let extended = builder.ins().uextend(types::I64, num);
         let shifted = builder.ins().ishl_imm_s(extended, 32);
         builder.ins().bor_imm_s(shifted, TAG_I32)
-    }
-
-    pub(super) fn tag_bool(&self, builder: &mut FunctionBuilder, b: Value) -> Value {
-        let extended = builder.ins().uextend(types::I64, b);
-        let shifted = builder.ins().ishl_imm_s(extended, 32);
-        builder.ins().bor_imm_s(shifted, TAG_BOOL)
     }
 }

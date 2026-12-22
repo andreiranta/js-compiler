@@ -1,9 +1,11 @@
+mod array;
+mod ops;
+
+pub use array::ArraySiteId;
+pub use ops::{BinOp, LogicalOp, UpdateOp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BindingId(pub usize);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ArraySiteId(pub usize);
 
 #[derive(Debug)]
 pub enum Stmt {
@@ -33,32 +35,6 @@ pub enum Stmt {
         body: Vec<Stmt>,
     },
     Return(Option<Expr>),
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum BinOp {
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    Eq,
-    Ne
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum LogicalOp {
-    And,
-    Or,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum UpdateOp {
-    Inc,
-    Dec,
 }
 
 #[derive(Debug)]

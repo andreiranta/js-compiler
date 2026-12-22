@@ -1,96 +1,14 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use crate::ast::{ArraySiteId, BinOp, BindingId, Expr, Stmt};
+use ast::{BinOp, BindingId, Expr, Stmt};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum VarKind {
-    F64,
-    ArrF64,
-    ArrDyn,
-    Dynamic,
-}
-
-impl VarKind {
-    pub fn is_rc(self) -> bool {
-        !matches!(self, VarKind::F64)
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct FnSig {
-    pub params: Vec<VarKind>,
-    pub ret: VarKind,
-}
-
-pub struct Analysis {
-    pub var_kinds: HashMap<BindingId, VarKind>,
-    pub fn_sigs: HashMap<String, FnSig>,
-    pub array_sites: HashMap<ArraySiteId, VarKind>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum NodeKind {
-    Unknown,
-    F64,
-    ArrF64,
-    ArrDyn,
-    Dynamic,
-}
-
-impl NodeKind {
-    fn join(self, other: Self) -> Self {
-        use NodeKind::*;
-        if self == other {
-            return self;
-        }
-        match (self, other) {
-            (Unknown, x) | (x, Unknown) => x,
-            (ArrF64, ArrDyn) | (ArrDyn, ArrF64) => ArrDyn,
-            _ => Dynamic,
-        }
-    }
-
-    fn to_var_kind(self) -> VarKind {
-        match self {
-            NodeKind::F64 => VarKind::F64,
-            NodeKind::ArrF64 => VarKind::ArrF64,
-            NodeKind::ArrDyn => VarKind::ArrDyn,
-            NodeKind::Dynamic | NodeKind::Unknown => VarKind::Dynamic,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum KindNode {
-    Var(BindingId),
-    FnRet(usize),
-    ArraySite(ArraySiteId),
-    Temp(usize),
-}
-
-enum Constraint {
-    Flow { src: KindNode, dst: KindNode },
-    ArrAlias(KindNode, KindNode),
-    ArrElem { arr: KindNode, elem: KindNode },
-    Index { arr: KindNode, result: KindNode },
-    Arith { lhs: KindNode, rhs: KindNode, result: KindNode },
-    NumericUse(KindNode),
-    EscapeArray(KindNode),
-}
-
-struct Analyzer<'a> {
-    scopes: Vec<HashMap<&'a str, BindingId>>,
-    fn_indices: HashMap<&'a str, usize>,
-    fn_params: Vec<Vec<BindingId>>,
-    array_sites: Vec<ArraySiteId>,
-    kinds: HashMap<KindNode, NodeKind>,
-    constraints: Vec<Constraint>,
-    next_temp: usize,
-    current_fn: Option<usize>,
-}
+use super::{
+    Analyzer,
+    types::{Constraint, KindNode, NodeKind},
+};
 
 impl<'a> Analyzer<'a> {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             scopes: vec![HashMap::new()],
             fn_indices: HashMap::new(),
@@ -131,7 +49,7 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn hoist_scope(&mut self, stmts: &'a [Stmt]) {
+    pub(super) fn hoist_scope(&mut self, stmts: &'a [Stmt]) {
         for stmt in stmts {
             self.hoist_stmt(stmt);
         }
@@ -146,7 +64,7 @@ impl<'a> Analyzer<'a> {
         None
     }
 
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+    pub(super) fn visit_stmt(&mut self, stmt: &'a Stmt) {
         match stmt {
             Stmt::FnDecl { .. } => {
                 panic!("Compile error: Nested function declarations are not supported yet");
@@ -379,228 +297,5 @@ impl<'a> Analyzer<'a> {
                 self.fresh_temp(NodeKind::Dynamic)
             }
         }
-    }
-
-    fn set_kind(&mut self, node: KindNode, next: NodeKind) -> bool {
-        let prev = self.kinds.get(&node).copied().unwrap_or(NodeKind::Unknown);
-        if prev != next {
-            self.kinds.insert(node, next);
-            true
-        } else {
-            false
-        }
-    }
-
-    fn promote_arr_to_dyn(&mut self, node: KindNode) -> bool {
-        if self.kinds.get(&node) == Some(&NodeKind::ArrF64) {
-            self.kinds.insert(node, NodeKind::ArrDyn);
-            true
-        } else {
-            false
-        }
-    }
-
-    fn run_fixpoint(&mut self) {
-        loop {
-            let mut changed = false;
-            for i in 0..self.constraints.len() {
-                match self.constraints[i] {
-                    Constraint::Flow { src, dst } => {
-                        let src_k = self.kinds[&src];
-                        let dst_k = self.kinds[&dst];
-                        changed |= self.set_kind(dst, dst_k.join(src_k));
-                    }
-                    Constraint::ArrAlias(a, b) => {
-                        let ak = self.kinds[&a];
-                        let bk = self.kinds[&b];
-                        if matches!(bk, NodeKind::ArrDyn | NodeKind::Dynamic) && ak == NodeKind::ArrF64 {
-                            changed |= self.promote_arr_to_dyn(a);
-                        }
-                        if matches!(ak, NodeKind::ArrDyn | NodeKind::Dynamic) && bk == NodeKind::ArrF64 {
-                            changed |= self.promote_arr_to_dyn(b);
-                        }
-                    }
-                    Constraint::ArrElem { arr, elem } => {
-                        let ak = self.kinds[&arr];
-                        let ek = self.kinds[&elem];
-                        if ek != NodeKind::Unknown && ek != NodeKind::F64 && ak == NodeKind::ArrF64 {
-                            changed |= self.promote_arr_to_dyn(arr);
-                        }
-                        if matches!(self.kinds[&arr], NodeKind::ArrDyn | NodeKind::Dynamic)
-                            && ek == NodeKind::ArrF64
-                        {
-                            changed |= self.promote_arr_to_dyn(elem);
-                        }
-                    }
-                    Constraint::Index { arr, result } => {
-                        let ak = self.kinds[&arr];
-                        let rk = self.kinds[&result];
-                        match ak {
-                            NodeKind::Unknown => {}
-                            NodeKind::ArrF64 => {
-                                changed |= self.set_kind(result, rk.join(NodeKind::F64));
-                            }
-                            NodeKind::ArrDyn | NodeKind::Dynamic | NodeKind::F64 => {
-                                changed |= self.set_kind(result, NodeKind::Dynamic);
-                            }
-                        }
-                    }
-                    Constraint::Arith { lhs, rhs, result } => {
-                        let lk = self.kinds[&lhs];
-                        let rk = self.kinds[&rhs];
-                        let cur = self.kinds[&result];
-                        if lk == NodeKind::F64 && rk == NodeKind::F64 {
-                            changed |= self.set_kind(result, cur.join(NodeKind::F64));
-                        } else if (lk != NodeKind::Unknown && lk != NodeKind::F64)
-                            || (rk != NodeKind::Unknown && rk != NodeKind::F64)
-                        {
-                            changed |= self.set_kind(result, NodeKind::Dynamic);
-                        }
-                    }
-                    Constraint::NumericUse(node) => {
-                        let k = self.kinds[&node];
-                        if k != NodeKind::Unknown && k != NodeKind::F64 {
-                            changed |= self.set_kind(node, NodeKind::Dynamic);
-                        }
-                    }
-                    Constraint::EscapeArray(node) => {
-                        changed |= self.promote_arr_to_dyn(node);
-                    }
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-    }
-
-    fn solve(&mut self) {
-        self.run_fixpoint();
-        let mut defaulted = false;
-        for kind in self.kinds.values_mut() {
-            if *kind == NodeKind::Unknown {
-                *kind = NodeKind::Dynamic;
-                defaulted = true;
-            }
-        }
-        if defaulted {
-            self.run_fixpoint();
-        }
-    }
-}
-
-fn stmt_always_returns(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Return(_) => true,
-        Stmt::Block(stmts) => stmts_always_return(stmts),
-        Stmt::If {
-            then_branch,
-            else_branch: Some(else_stmt),
-            ..
-        } => stmt_always_returns(then_branch) && stmt_always_returns(else_stmt),
-        _ => false,
-    }
-}
-
-fn stmts_always_return(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(stmt_always_returns)
-}
-
-pub fn analyze_program(stmts: &[Stmt]) -> Analysis {
-    let mut analyzer = Analyzer::new();
-
-    // Pass 1: register all top-level functions (forward calls & mutual recursion).
-    for stmt in stmts {
-        if let Stmt::FnDecl { name, params, .. } = stmt {
-            if analyzer.fn_indices.contains_key(name.as_str()) {
-                panic!("Compile error: Function '{name}' is already declared");
-            }
-            let idx = analyzer.fn_params.len();
-            analyzer.fn_indices.insert(name.as_str(), idx);
-            let mut seen = HashSet::new();
-            let mut param_ids = Vec::with_capacity(params.len());
-            for p in params {
-                if !seen.insert(p.name.as_str()) {
-                    panic!(
-                        "Compile error: Duplicate parameter '{}' in function '{name}'",
-                        p.name
-                    );
-                }
-                analyzer
-                    .kinds
-                    .insert(KindNode::Var(p.id), NodeKind::Unknown);
-                param_ids.push(p.id);
-            }
-            analyzer.fn_params.push(param_ids);
-            analyzer
-                .kinds
-                .insert(KindNode::FnRet(idx), NodeKind::Unknown);
-        }
-    }
-
-    // Pass 2: analyze each function body in its own lexical scope.
-    for stmt in stmts {
-        if let Stmt::FnDecl { name, params, body } = stmt {
-            let idx = analyzer.fn_indices[name.as_str()];
-            analyzer.scopes = vec![HashMap::new()];
-            for p in params {
-                analyzer
-                    .scopes
-                    .last_mut()
-                    .unwrap()
-                    .insert(p.name.as_str(), p.id);
-            }
-            analyzer.current_fn = Some(idx);
-            analyzer.hoist_scope(body);
-            for inner in body {
-                analyzer.visit_stmt(inner);
-            }
-            if !stmts_always_return(body) {
-                analyzer
-                    .kinds
-                    .insert(KindNode::FnRet(idx), NodeKind::Dynamic);
-            }
-            analyzer.current_fn = None;
-        }
-    }
-
-    // Pass 3: analyze top-level script statements (`main`).
-    analyzer.scopes = vec![HashMap::new()];
-    analyzer.current_fn = None;
-    analyzer.hoist_scope(stmts);
-    for stmt in stmts {
-        if !matches!(stmt, Stmt::FnDecl { .. }) {
-            analyzer.visit_stmt(stmt);
-        }
-    }
-
-    analyzer.solve();
-
-    let mut var_kinds = HashMap::new();
-    for (node, kind) in &analyzer.kinds {
-        if let KindNode::Var(id) = *node {
-            var_kinds.insert(id, kind.to_var_kind());
-        }
-    }
-
-    let mut fn_sigs = HashMap::new();
-    for (&name, &idx) in &analyzer.fn_indices {
-        let params = analyzer.fn_params[idx]
-            .iter()
-            .map(|id| analyzer.kinds[&KindNode::Var(*id)].to_var_kind())
-            .collect();
-        let ret = analyzer.kinds[&KindNode::FnRet(idx)].to_var_kind();
-        fn_sigs.insert(name.to_string(), FnSig { params, ret });
-    }
-
-    let mut array_sites = HashMap::new();
-    for &site in &analyzer.array_sites {
-        array_sites.insert(site, analyzer.kinds[&KindNode::ArraySite(site)].to_var_kind());
-    }
-
-    Analysis {
-        var_kinds,
-        fn_sigs,
-        array_sites,
     }
 }

@@ -1,8 +1,8 @@
 use cranelift_codegen::ir::{InstBuilder, types};
 use cranelift_frontend::FunctionBuilder;
 
-use crate::analysis::VarKind;
-use crate::ast::Stmt;
+use analysis::VarKind;
+use ast::Stmt;
 
 use super::Codegen;
 use super::expr::Val;
