@@ -4,6 +4,7 @@ use ast::{BinOp, BindingId, Expr, Stmt};
 
 use super::{
     Analyzer,
+    classes::{self, MethodId, MethodKind, PropId},
     types::{Constraint, KindNode, NodeKind},
 };
 
@@ -150,11 +151,21 @@ impl<'a> Analyzer<'a> {
             }
             // TEMPORARY: Remove once `console.log` goes through normal builtin call resolution.
             Expr::ConsoleLog(args) => {
+                let log_def = classes::CONSOLE_CLASS
+                    .static_method("log")
+                    .expect("console.log must be defined");
+                if !log_def.accepts_argc(args.len()) {
+                    panic!(
+                        "Compile error: Method 'console.log' expects {} argument(s), got {}",
+                        log_def.arity_label(),
+                        args.len()
+                    );
+                }
                 // Read-only: does NOT escape ARR_F64 arrays.
                 for arg in args {
                     self.visit_expr(arg);
                 }
-                self.fresh_temp(NodeKind::Dynamic)
+                self.fresh_temp(log_def.ret.to_node_kind())
             }
             Expr::Ident(name) => {
                 if let Some(target) = self.resolve(name) {
@@ -227,38 +238,65 @@ impl<'a> Analyzer<'a> {
                 });
                 val_node
             }
-            // TEMPORARY: Only `.length` is supported until objects/builtins land.
             Expr::Member { object, prop } => {
-                if prop != "length" {
-                    panic!("Compile error: Unsupported property '{prop}' (only 'length' is supported yet)");
-                }
+                let (_class, prop_def) = classes::find_prop(prop).unwrap_or_else(|| {
+                    panic!("Compile error: Unsupported property '{prop}'")
+                });
                 self.visit_expr(object.as_ref());
-                self.fresh_temp(NodeKind::F64)
+                match prop_def.id {
+                    PropId::Length => self.fresh_temp(prop_def.ret.to_node_kind()),
+                }
             }
-            // TEMPORARY: Only `.push(v)` is supported until objects/builtins land.
             Expr::MethodCall {
                 object,
                 method,
                 args,
             } => {
-                if method != "push" {
-                    panic!("Compile error: Unsupported method '{method}' (only 'push' is supported yet)");
-                }
-                if args.len() != 1 {
+                let (_class, method_def) = classes::find_method(method).unwrap_or_else(|| {
+                    panic!("Compile error: Unsupported method '{method}'")
+                });
+                if !method_def.accepts_argc(args.len()) {
                     panic!(
-                        "Compile error: Method 'push' expects 1 argument, got {}",
+                        "Compile error: Method '{method}' expects {} argument(s), got {}",
+                        method_def.arity_label(),
                         args.len()
                     );
                 }
                 let obj_node = self.visit_expr(object.as_ref());
-                let elem_node = self.visit_expr(&args[0]);
-                self.constraints.push(Constraint::ArrElem {
-                    arr: obj_node,
-                    elem: elem_node,
-                });
-                self.fresh_temp(NodeKind::F64)
+                match method_def.kind {
+                    MethodKind::Native(MethodId::ConsoleLog) => {
+                        unreachable!("ConsoleLog is a static method");
+                    }
+                    MethodKind::Ts => {
+                        for arg in args {
+                            let arg_node = self.visit_expr(arg);
+                            if method_def.stores_args {
+                                self.constraints.push(Constraint::ArrElem {
+                                    arr: obj_node,
+                                    elem: arg_node,
+                                });
+                            }
+                        }
+                    }
+                }
+                self.fresh_temp(method_def.ret.to_node_kind())
             }
             Expr::Call { name, args } => {
+                if name == "__rt_array_push" {
+                    if args.len() != 2 {
+                        panic!(
+                            "Compile error: '__rt_array_push' expects 2 arguments, got {}",
+                            args.len()
+                        );
+                    }
+                    let obj_node = self.visit_expr(&args[0]);
+                    let elem_node = self.visit_expr(&args[1]);
+                    self.constraints.push(Constraint::ArrElem {
+                        arr: obj_node,
+                        elem: elem_node,
+                    });
+                    return self.fresh_temp(NodeKind::F64);
+                }
                 if let Some(&fn_idx) = self.fn_indices.get(name.as_str()) {
                     let param_ids = self.fn_params[fn_idx].clone();
                     if args.len() == param_ids.len() {

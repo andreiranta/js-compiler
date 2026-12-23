@@ -3,6 +3,7 @@ mod bool;
 mod console;
 mod expr;
 mod number;
+mod stdlib;
 mod stmt;
 mod string;
 
@@ -16,6 +17,7 @@ use ast::{ArraySiteId, BindingId, Expr, Stmt};
 struct IdGen {
     next_binding: usize,
     next_array_site: usize,
+    in_method: bool,
 }
 
 impl IdGen {
@@ -23,6 +25,7 @@ impl IdGen {
         Self {
             next_binding: 0,
             next_array_site: 0,
+            in_method: false,
         }
     }
 
@@ -40,6 +43,9 @@ impl IdGen {
 }
 
 pub fn parse(source: &str) -> Vec<Stmt> {
+    let mut ids = IdGen::new();
+    let mut stmts = stdlib::parse_stdlib(&mut ids);
+
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::ts()).parse();
 
@@ -47,13 +53,14 @@ pub fn parse(source: &str) -> Vec<Stmt> {
         panic!("Syntax errors: {:?}", parsed.diagnostics);
     }
 
-    let mut ids = IdGen::new();
-    parsed
-        .program
-        .body
-        .iter()
-        .map(|stmt| stmt::deal_with_stmt(stmt, &mut ids))
-        .collect()
+    stmts.extend(
+        parsed
+            .program
+            .body
+            .iter()
+            .map(|stmt| stmt::deal_with_stmt(stmt, &mut ids)),
+    );
+    stmts
 }
 
 fn deal_with_call_args(args: &[Argument<'_>], context: &str, ids: &mut IdGen) -> Vec<Expr> {

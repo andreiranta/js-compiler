@@ -290,16 +290,11 @@ impl Codegen {
         }
     }
 
-    // TEMPORARY: Only `.length` is supported until objects/builtins land.
-    pub(super) fn compile_member(
+    pub(super) fn compile_length(
         &mut self,
         builder: &mut FunctionBuilder,
         object: &Expr,
-        prop: &str,
     ) -> Val {
-        if prop != "length" {
-            panic!("Compile error: Unsupported property '{prop}' (only 'length' is supported yet)");
-        }
         let obj_ev = self.compile_maybe_borrowed(builder, object, &[]);
         match obj_ev.val {
             Val::ArrF64(arr_ptr) | Val::ArrDyn(arr_ptr) => {
@@ -328,23 +323,12 @@ impl Codegen {
         }
     }
 
-    // TEMPORARY: Only `.push(v)` is supported until objects/builtins land.
-    pub(super) fn compile_push(
+    pub(super) fn compile_array_push(
         &mut self,
         builder: &mut FunctionBuilder,
         object: &Expr,
-        method: &str,
         args: &[Expr],
     ) -> Val {
-        if method != "push" {
-            panic!("Compile error: Unsupported method '{method}' (only 'push' is supported yet)");
-        }
-        if args.len() != 1 {
-            panic!(
-                "Compile error: Method 'push' expects 1 argument, got {}",
-                args.len()
-            );
-        }
         let obj_ev = self.compile_maybe_borrowed(builder, object, args);
         let mut evaluated = self.compile_args(builder, args);
         let item_val = evaluated.pop().unwrap();

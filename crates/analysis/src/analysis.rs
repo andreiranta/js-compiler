@@ -1,3 +1,4 @@
+pub mod classes;
 mod collect;
 mod solver;
 mod types;
@@ -6,6 +7,11 @@ use std::collections::{HashMap, HashSet};
 
 use ast::{ArraySiteId, BindingId, Stmt};
 use types::{Constraint, KindNode, NodeKind};
+pub use classes::{
+    ARRAY_CLASS, BuiltinClass, CONSOLE_CLASS, ClassDef, MemberType, MethodDef, MethodId,
+    MethodKind, PropDef, PropId, STRING_CLASS, TS_SPECS, TsSpec, class_for_kind, find_method,
+    find_prop, lookup_class, mangle_ts_method,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum VarKind {
@@ -74,16 +80,18 @@ pub fn analyze_program(stmts: &[Stmt]) -> Analysis {
             analyzer.fn_indices.insert(name.as_str(), idx);
             let mut seen = HashSet::new();
             let mut param_ids = Vec::with_capacity(params.len());
-            for p in params {
+            let pinned = classes::builtin_param_kinds(name.as_str(), params.len());
+            for (param_idx, p) in params.iter().enumerate() {
                 if !seen.insert(p.name.as_str()) {
                     panic!(
                         "Compile error: Duplicate parameter '{}' in function '{name}'",
                         p.name
                     );
                 }
-                analyzer
-                    .kinds
-                    .insert(KindNode::Var(p.id), NodeKind::Unknown);
+                let initial = pinned
+                    .as_ref()
+                    .map_or(NodeKind::Unknown, |kinds| kinds[param_idx]);
+                analyzer.kinds.insert(KindNode::Var(p.id), initial);
                 param_ids.push(p.id);
             }
             analyzer.fn_params.push(param_ids);

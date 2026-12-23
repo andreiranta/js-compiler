@@ -74,6 +74,12 @@ pub(super) fn deal_with_expr(expr: &Expression, ids: &mut IdGen) -> Expr {
         }
         Expression::LogicalExpression(logic) => bool::logical_expression(logic, ids),
         Expression::UpdateExpression(update) => number::update_expression(update),
+        Expression::ThisExpression(_) => {
+            if !ids.in_method {
+                panic!("Compile error: 'this' is only supported inside methods");
+            }
+            Expr::Ident("__self".to_string())
+        },
         other => panic!("Unsupported expression: {:?}", other),
     }
 }

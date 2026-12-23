@@ -2,7 +2,10 @@ use cranelift_codegen::ir::{InstBuilder, Value, types};
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::Module;
 
-use analysis::VarKind;
+use analysis::{
+    BuiltinClass, ClassDef, MemberType, MethodDef, MethodId, MethodKind, PropId, TsSpec, VarKind,
+    find_method, find_prop, mangle_ts_method,
+};
 use ast::{BinOp, Expr, LogicalOp};
 
 use super::Codegen;
@@ -17,6 +20,107 @@ pub(super) enum Val {
 }
 
 impl Codegen {
+    fn compile_member(&mut self, builder: &mut FunctionBuilder, object: &Expr, prop: &str) -> Val {
+        let (_class, prop_def) = find_prop(prop)
+            .unwrap_or_else(|| panic!("Compile error: Unsupported property '{prop}'"));
+        match prop_def.id {
+            PropId::Length => self.compile_length(builder, object),
+        }
+    }
+
+    fn compile_method_call(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        object: &Expr,
+        method: &str,
+        args: &[Expr],
+    ) -> Val {
+        let (class, method_def) = find_method(method).unwrap_or_else(|| {
+            panic!("Compile error: Unsupported method '{method}'")
+        });
+        if !method_def.accepts_argc(args.len()) {
+            panic!(
+                "Compile error: Method '{method}' expects {} argument(s), got {}",
+                method_def.arity_label(),
+                args.len()
+            );
+        }
+        match method_def.kind {
+            MethodKind::Native(id) => match id {
+                MethodId::ConsoleLog => unreachable!("ConsoleLog is a static method"),
+            },
+            MethodKind::Ts => self.compile_ts_method_call(builder, class, method_def, object, args),
+        }
+    }
+
+    fn compile_ts_method_call(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        class: &ClassDef,
+        method_def: &MethodDef,
+        object: &Expr,
+        args: &[Expr],
+    ) -> Val {
+        let obj_val = self.compile_expr(builder, object);
+        let arg_vals = self.compile_args(builder, args);
+        let all_args_f64 = arg_vals.iter().all(|v| matches!(v, Val::F64(_)));
+
+        let spec = match (class.kind, obj_val) {
+            (BuiltinClass::Array, Val::ArrF64(_)) if all_args_f64 => TsSpec::F64,
+            (BuiltinClass::Array, Val::ArrF64(_)) => TsSpec::ArrF64Dyn,
+            (BuiltinClass::Array, Val::ArrDyn(_)) => TsSpec::ArrDyn,
+            _ => TsSpec::Any,
+        };
+
+        let fn_name = mangle_ts_method(class.name, method_def.name, spec);
+        let (func_id, param_kinds, ret_kind) = {
+            let info = self
+                .funcs
+                .get(&fn_name)
+                .unwrap_or_else(|| panic!("Compile error: Missing stdlib helper '{fn_name}'"));
+            (info.id, info.params.clone(), info.ret)
+        };
+        if param_kinds.len() != 1 + arg_vals.len() {
+            panic!(
+                "Compile error: Stdlib helper '{fn_name}' expects {} params, got {}",
+                param_kinds.len(),
+                1 + arg_vals.len()
+            );
+        }
+
+        let mut raw_args = Vec::with_capacity(param_kinds.len());
+        for (val, param_kind) in std::iter::once(obj_val).chain(arg_vals).zip(&param_kinds) {
+            let raw = match (param_kind, val) {
+                (VarKind::F64, Val::F64(v)) => v,
+                (VarKind::ArrF64, Val::ArrF64(v)) => v,
+                (VarKind::ArrDyn, Val::ArrDyn(v)) => v,
+                (VarKind::Dynamic, other) => self.val_to_dyn(builder, other),
+                _ => panic!(
+                    "Compile error: Argument type mismatch calling stdlib helper '{fn_name}'"
+                ),
+            };
+            raw_args.push(raw);
+        }
+
+        let callee = self.module.declare_func_in_func(func_id, builder.func);
+        let call = builder.ins().call(callee, &raw_args);
+        let res = builder.inst_results(call)[0];
+
+        let ret_val = match ret_kind {
+            VarKind::F64 => Val::F64(res),
+            VarKind::ArrF64 => Val::ArrF64(res),
+            VarKind::ArrDyn => Val::ArrDyn(res),
+            VarKind::Dynamic => Val::Dyn(res),
+        };
+
+        if method_def.ret == MemberType::F64 && !matches!(ret_val, Val::F64(_)) {
+            panic!(
+                "Compile error: Stdlib helper '{fn_name}' returned {ret_kind:?}, but contract expects F64"
+            );
+        }
+        ret_val
+    }
+
     pub(super) fn compile_expr(&mut self, builder: &mut FunctionBuilder, expr: &Expr) -> Val {
         match expr {
             Expr::Int(n) => Val::F64(builder.ins().f64const(*n as f64)),
@@ -44,7 +148,7 @@ impl Codegen {
                 object,
                 method,
                 args,
-            } => self.compile_push(builder, object, method, args),
+            } => self.compile_method_call(builder, object, method, args),
         }
     }
 
@@ -119,6 +223,15 @@ impl Codegen {
     }
 
     fn compile_call(&mut self, builder: &mut FunctionBuilder, name: &str, args: &[Expr]) -> Val {
+        if name == "__rt_array_push" {
+            if args.len() != 2 {
+                panic!(
+                    "Compile error: '__rt_array_push' expects 2 arguments, got {}",
+                    args.len()
+                );
+            }
+            return self.compile_array_push(builder, &args[0], &args[1..]);
+        }
         let (func_id, param_kinds, ret_kind) = {
             let info = self
                 .funcs
