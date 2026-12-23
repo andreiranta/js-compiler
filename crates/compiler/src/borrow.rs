@@ -35,7 +35,7 @@ fn expr_mutates_var(expr: &Expr, target: &str) -> bool {
         Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
             expr_mutates_var(left, target) || expr_mutates_var(right, target)
         }
-        Expr::ConsoleLog(args) | Expr::Call { args, .. } => {
+        Expr::Call { args, .. } => {
             args.iter().any(|arg| expr_mutates_var(arg, target))
         }
         Expr::ArrayLit { elements, .. } => {

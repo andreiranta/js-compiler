@@ -59,9 +59,6 @@ pub enum Expr {
         op: UpdateOp,
         prefix: bool,
     },
-    // TEMPORARY: Remove once `console` is a read-only builtin object and `console.log`
-    // parses as a regular member call backed by a builtin function implementation.
-    ConsoleLog(Vec<Expr>),
     Binary {
         left: Box<Expr>,
         op: BinOp,

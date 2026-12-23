@@ -8,9 +8,6 @@ use super::Codegen;
 use super::expr::Val;
 
 impl Codegen {
-    // TEMPORARY: Dedicated lowering until `console.log` resolves as a builtin function
-    // intrinsic (which will still lower direct calls straight to rt_print_* / rt_console_log*
-    // after argument evaluation to avoid boxing F64 args or allocating an args array).
     pub(super) fn compile_console_log(
         &mut self,
         builder: &mut FunctionBuilder,

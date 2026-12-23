@@ -5,7 +5,7 @@ use oxc_ast::ast::{
 
 use ast::Expr;
 
-use super::{IdGen, console, expr::deal_with_expr};
+use super::{IdGen, expr::deal_with_expr};
 
 pub(super) fn array_expression(arr: &ArrayExpression, ids: &mut IdGen) -> Expr {
     let elements = arr
@@ -68,14 +68,12 @@ pub(super) fn index_assignment(
     }
 }
 
+// TODO: move out of array.rs into expr.rs (or a member.rs module)
 pub(super) fn method_call(
     member: &StaticMemberExpression,
     args: &[Argument<'_>],
     ids: &mut IdGen,
 ) -> Expr {
-    if let Some(expr) = console::console_log(member, args, ids) {
-        return expr;
-    }
     return Expr::MethodCall {
         object: Box::new(deal_with_expr(&member.object, ids)),
         method: member.property.name.to_string(),

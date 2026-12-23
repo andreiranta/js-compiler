@@ -4,7 +4,7 @@ use ast::{BinOp, BindingId, Expr, Stmt};
 
 use super::{
     Analyzer,
-    classes::{self, MethodId, MethodKind, PropId},
+    classes::{self, GlobalEntry, MethodId, MethodKind, PropId},
     types::{Constraint, KindNode, NodeKind},
 };
 
@@ -63,6 +63,10 @@ impl<'a> Analyzer<'a> {
             }
         }
         None
+    }
+
+    fn resolve_global(&self, expr: &Expr) -> Option<GlobalEntry> {
+        classes::resolve_global_expr(expr, &|name| self.resolve(name).is_some())
     }
 
     pub(super) fn visit_stmt(&mut self, stmt: &'a Stmt) {
@@ -149,29 +153,13 @@ impl<'a> Analyzer<'a> {
                 self.visit_expr(inner.as_ref());
                 self.fresh_temp(NodeKind::Dynamic)
             }
-            // TEMPORARY: Remove once `console.log` goes through normal builtin call resolution.
-            Expr::ConsoleLog(args) => {
-                let log_def = classes::CONSOLE_CLASS
-                    .static_method("log")
-                    .expect("console.log must be defined");
-                if !log_def.accepts_argc(args.len()) {
-                    panic!(
-                        "Compile error: Method 'console.log' expects {} argument(s), got {}",
-                        log_def.arity_label(),
-                        args.len()
-                    );
-                }
-                // Read-only: does NOT escape ARR_F64 arrays.
-                for arg in args {
-                    self.visit_expr(arg);
-                }
-                self.fresh_temp(log_def.ret.to_node_kind())
-            }
             Expr::Ident(name) => {
                 if let Some(target) = self.resolve(name) {
                     KindNode::Var(target)
+                } else if classes::lookup_global(name).is_some() {
+                    panic!("Compile error: '{name}' cannot be used as a value yet");
                 } else {
-                    self.fresh_temp(NodeKind::Dynamic)
+                    panic!("Compile error: Undefined variable '{name}'");
                 }
             }
             Expr::Assign { name, value } => {
@@ -180,8 +168,10 @@ impl<'a> Analyzer<'a> {
                     let target_node = KindNode::Var(target);
                     self.link_flow(val_node, target_node);
                     target_node
+                } else if classes::lookup_global(name).is_some() {
+                    panic!("Compile error: Cannot reassign read-only global '{name}'");
                 } else {
-                    self.fresh_temp(NodeKind::Dynamic)
+                    panic!("Compile error: Undefined variable '{name}'");
                 }
             }
             Expr::Update { name, .. } => {
@@ -189,8 +179,10 @@ impl<'a> Analyzer<'a> {
                     let target_node = KindNode::Var(target);
                     self.constraints.push(Constraint::NumericUse(target_node));
                     target_node
+                } else if classes::lookup_global(name).is_some() {
+                    panic!("Compile error: Cannot modify read-only global '{name}'");
                 } else {
-                    self.fresh_temp(NodeKind::Dynamic)
+                    panic!("Compile error: Undefined variable '{name}'");
                 }
             }
             Expr::ArrayLit { site, elements } => {
@@ -239,6 +231,30 @@ impl<'a> Analyzer<'a> {
                 val_node
             }
             Expr::Member { object, prop } => {
+                if let Some(entry) = self.resolve_global(object.as_ref()) {
+                    match entry {
+                        GlobalEntry::GlobalThis => {
+                            let target = classes::lookup_global(prop).unwrap_or_else(|| {
+                                panic!(
+                                    "Compile error: Property '{prop}' does not exist on 'globalThis'"
+                                )
+                            });
+                            match target {
+                                GlobalEntry::GlobalThis | GlobalEntry::Namespace(_) => {
+                                    panic!(
+                                        "Compile error: 'globalThis.{prop}' cannot be used as a value yet"
+                                    );
+                                }
+                            }
+                        }
+                        GlobalEntry::Namespace(class) => {
+                            panic!(
+                                "Compile error: Unsupported static property '{}.{prop}'",
+                                class.name
+                            );
+                        }
+                    }
+                }
                 let (_class, prop_def) = classes::find_prop(prop).unwrap_or_else(|| {
                     panic!("Compile error: Unsupported property '{prop}'")
                 });
@@ -252,6 +268,41 @@ impl<'a> Analyzer<'a> {
                 method,
                 args,
             } => {
+                if let Some(entry) = self.resolve_global(object.as_ref()) {
+                    return match entry {
+                        GlobalEntry::GlobalThis => {
+                            if classes::lookup_global(method).is_some() {
+                                panic!(
+                                    "Compile error: 'globalThis.{method}' is not callable"
+                                );
+                            }
+                            panic!(
+                                "Compile error: Property '{method}' does not exist on 'globalThis'"
+                            );
+                        }
+                        GlobalEntry::Namespace(class) => {
+                            let method_def = class.static_method(method).unwrap_or_else(|| {
+                                panic!(
+                                    "Compile error: Unsupported static method '{}.{method}'",
+                                    class.name
+                                )
+                            });
+                            if !method_def.accepts_argc(args.len()) {
+                                panic!(
+                                    "Compile error: Method '{}.{method}' expects {} argument(s), got {}",
+                                    class.name,
+                                    method_def.arity_label(),
+                                    args.len()
+                                );
+                            }
+                            // Read-only static call: does NOT escape ARR_F64 arrays.
+                            for arg in args {
+                                self.visit_expr(arg);
+                            }
+                            self.fresh_temp(method_def.ret.to_node_kind())
+                        }
+                    };
+                }
                 let (_class, method_def) = classes::find_method(method).unwrap_or_else(|| {
                     panic!("Compile error: Unsupported method '{method}'")
                 });

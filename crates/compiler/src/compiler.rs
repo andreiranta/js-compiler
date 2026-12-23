@@ -143,6 +143,13 @@ impl Codegen {
         panic!("Compile error: Undefined variable '{name}'");
     }
 
+    fn has_var(&self, name: &str) -> bool {
+        self.scopes
+            .iter()
+            .rev()
+            .any(|scope| scope.contains_key(name))
+    }
+
     fn make_fn_sig(&self, params: &[VarKind], ret: VarKind) -> Signature {
         let mut sig = self.module.make_signature();
         for &kind in params {

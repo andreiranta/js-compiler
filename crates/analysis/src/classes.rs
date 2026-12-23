@@ -1,5 +1,13 @@
+use ast::Expr;
+
 use super::VarKind;
 use super::types::NodeKind;
+
+#[derive(Debug, Clone, Copy)]
+pub enum GlobalEntry {
+    GlobalThis,
+    Namespace(&'static ClassDef),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinClass {
@@ -112,6 +120,45 @@ pub struct MethodDef {
     pub ret: MemberType,
     pub mutates_self: bool,
     pub stores_args: bool, // true if the method stores its arguments in the object (e.g., Array.push). Useful to know if we need to promote from f64[] to dyn[].
+}
+
+pub fn lookup_global(name: &str) -> Option<GlobalEntry> {
+    match name {
+        "globalThis" => Some(GlobalEntry::GlobalThis),
+        "console" => Some(GlobalEntry::Namespace(&CONSOLE_CLASS)),
+        _ => None,
+    }
+}
+
+/// Resolves `expr` against the compile-time `globalThis` root without stripping prefixes.
+///
+/// - Bare identifier: yields `None` when shadowed locally; otherwise checks `lookup_global`.
+/// - `globalThis.<prop>`: skips lexical scope (unless `globalThis` itself is shadowed) and
+///   checks only `lookup_global(prop)`, panicking if missing.
+pub fn resolve_global_expr(
+    expr: &Expr,
+    is_shadowed: &impl Fn(&str) -> bool,
+) -> Option<GlobalEntry> {
+    match expr {
+        Expr::Ident(name) => {
+            if is_shadowed(name) {
+                None
+            } else {
+                lookup_global(name)
+            }
+        }
+        Expr::Member { object, prop } => {
+            match resolve_global_expr(object.as_ref(), is_shadowed) {
+                Some(GlobalEntry::GlobalThis) => {
+                    Some(lookup_global(prop).unwrap_or_else(|| {
+                        panic!("Compile error: Property '{prop}' does not exist on 'globalThis'")
+                    }))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 impl MethodDef {

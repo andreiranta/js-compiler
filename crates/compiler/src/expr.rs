@@ -3,8 +3,8 @@ use cranelift_frontend::FunctionBuilder;
 use cranelift_module::Module;
 
 use analysis::{
-    BuiltinClass, ClassDef, MemberType, MethodDef, MethodId, MethodKind, PropId, TsSpec, VarKind,
-    find_method, find_prop, mangle_ts_method,
+    BuiltinClass, ClassDef, GlobalEntry, MemberType, MethodDef, MethodId, MethodKind, PropId,
+    TsSpec, VarKind, find_method, find_prop, lookup_global, mangle_ts_method, resolve_global_expr,
 };
 use ast::{BinOp, Expr, LogicalOp};
 
@@ -20,9 +20,41 @@ pub(super) enum Val {
 }
 
 impl Codegen {
-    fn compile_member(&mut self, builder: &mut FunctionBuilder, object: &Expr, prop: &str) -> Val {
-        let (_class, prop_def) = find_prop(prop)
-            .unwrap_or_else(|| panic!("Compile error: Unsupported property '{prop}'"));
+    fn resolve_global(&self, expr: &Expr) -> Option<GlobalEntry> {
+        resolve_global_expr(expr, &|name| self.has_var(name))
+    }
+
+    fn compile_member(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        object: &Expr,
+        prop: &str,
+    ) -> Val {
+        if let Some(entry) = self.resolve_global(object) {
+            match entry {
+                GlobalEntry::GlobalThis => {
+                    let target = lookup_global(prop).unwrap_or_else(|| {
+                        panic!("Compile error: Property '{prop}' does not exist on 'globalThis'")
+                    });
+                    match target {
+                        GlobalEntry::GlobalThis | GlobalEntry::Namespace(_) => {
+                            panic!(
+                                "Compile error: 'globalThis.{prop}' cannot be used as a value yet"
+                            );
+                        }
+                    }
+                }
+                GlobalEntry::Namespace(class) => {
+                    panic!(
+                        "Compile error: Unsupported static property '{}.{prop}'",
+                        class.name
+                    );
+                }
+            }
+        }
+        let (_class, prop_def) = find_prop(prop).unwrap_or_else(|| {
+            panic!("Compile error: Unsupported property '{prop}'")
+        });
         match prop_def.id {
             PropId::Length => self.compile_length(builder, object),
         }
@@ -35,6 +67,43 @@ impl Codegen {
         method: &str,
         args: &[Expr],
     ) -> Val {
+        if let Some(entry) = self.resolve_global(object) {
+            return match entry {
+                GlobalEntry::GlobalThis => {
+                    if lookup_global(method).is_some() {
+                        panic!("Compile error: 'globalThis.{method}' is not callable");
+                    }
+                    panic!("Compile error: Property '{method}' does not exist on 'globalThis'");
+                }
+                GlobalEntry::Namespace(class) => {
+                    let method_def = class.static_method(method).unwrap_or_else(|| {
+                        panic!(
+                            "Compile error: Unsupported static method '{}.{method}'",
+                            class.name
+                        )
+                    });
+                    if !method_def.accepts_argc(args.len()) {
+                        panic!(
+                            "Compile error: Method '{}.{method}' expects {} argument(s), got {}",
+                            class.name,
+                            method_def.arity_label(),
+                            args.len()
+                        );
+                    }
+                    match method_def.kind {
+                        MethodKind::Native(MethodId::ConsoleLog) => {
+                            self.compile_console_log(builder, args)
+                        }
+                        MethodKind::Ts => {
+                            panic!(
+                                "Compile error: Static TS method '{}.{method}' is not supported yet",
+                                class.name
+                            )
+                        }
+                    }
+                }
+            };
+        }
         let (class, method_def) = find_method(method).unwrap_or_else(|| {
             panic!("Compile error: Unsupported method '{method}'")
         });
@@ -132,7 +201,6 @@ impl Codegen {
             Expr::Assign { name, value } => self.compile_assign(builder, name, value),
             Expr::Call { name, args } => self.compile_call(builder, name, args),
             Expr::Logical { left, op, right } => self.compile_logical(builder, left, op, right),
-            Expr::ConsoleLog(args) => self.compile_console_log(builder, args),
             Expr::Binary { left, op, right } => self.compile_binary(builder, left, op, right),
             Expr::Update { name, op, prefix } => self.compile_update(builder, name, op, prefix),
             Expr::ArrayLit { site, elements } => self.compile_array_lit(builder, site, elements),

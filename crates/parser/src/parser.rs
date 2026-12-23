@@ -1,6 +1,5 @@
 mod array;
 mod bool;
-mod console;
 mod expr;
 mod number;
 mod stdlib;
