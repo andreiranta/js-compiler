@@ -6,18 +6,23 @@ use super::types::NodeKind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlobalConst {
     Undefined,
+    NaN,
+    Infinity,
 }
 
 impl GlobalConst {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Undefined => "undefined",
+            Self::NaN => "NaN",
+            Self::Infinity => "Infinity",
         }
     }
 
     pub(super) const fn node_kind(self) -> NodeKind {
         match self {
             Self::Undefined => NodeKind::Dynamic,
+            Self::NaN | Self::Infinity => NodeKind::F64,
         }
     }
 }
@@ -147,6 +152,8 @@ pub fn lookup_global(name: &str) -> Option<GlobalEntry> {
         "globalThis" => Some(GlobalEntry::GlobalThis),
         "console" => Some(GlobalEntry::Namespace(&CONSOLE_CLASS)),
         "undefined" => Some(GlobalEntry::Const(GlobalConst::Undefined)),
+        "NaN" => Some(GlobalEntry::Const(GlobalConst::NaN)),
+        "Infinity" => Some(GlobalEntry::Const(GlobalConst::Infinity)),
         _ => None,
     }
 }

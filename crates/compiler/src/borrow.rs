@@ -69,7 +69,7 @@ impl Codegen {
         later: &[Expr],
     ) -> ExprVal {
         if let Expr::Ident(name) = expr {
-            if !later.iter().any(|e| expr_mutates_var(e, name)) {
+            if self.has_var(name) && !later.iter().any(|e| expr_mutates_var(e, name)) {
                 let (var, kind) = self.resolve_var(name);
                 let val = builder.use_var(var);
                 return match kind {

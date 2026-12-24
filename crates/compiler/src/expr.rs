@@ -238,6 +238,8 @@ impl Codegen {
     fn compile_global_const(&self, builder: &mut FunctionBuilder, c: GlobalConst) -> Val {
         match c {
             GlobalConst::Undefined => Val::Dyn(builder.ins().iconst(types::I64, TAG_UNDEFINED)),
+            GlobalConst::NaN => Val::F64(builder.ins().f64const(f64::NAN)),
+            GlobalConst::Infinity => Val::F64(builder.ins().f64const(f64::INFINITY)),
         }
     }
 
