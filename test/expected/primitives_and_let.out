@@ -1,0 +1,30 @@
+undefined undefined
+1
+undefined
+true true 42 undefined
+undefined undefined
+[7, undefined]
+[undefined, undefined, undefined]
+[1, 2, undefined]
+true false true 42 null
+[1, 2, null]
+123
+NaN Infinity -Infinity
+NaN Infinity
+false true true
+true false
+[1, 2, NaN, Infinity]
+[1, 2, NaN, Infinity]
+NaN false
+Infinity true
+undefined true
+42
+hi
+undefined
+undefined 1
+5
+undefined
+undefined
+[1]
+[1, 2, 3]
+2

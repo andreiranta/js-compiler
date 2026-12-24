@@ -1,0 +1,10 @@
+
+42
+mixed: 1 true 1.5 ok undefined
+inner: 3
+inner: 4
+outer: 6 8
+dup: 2.5 2.5
+mut: 2.5 [release] obj=0x5ab0d31852b0 type=1 rc=0
+99
+1 hi 1.5
