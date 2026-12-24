@@ -115,14 +115,15 @@ fn deal_with_vars(decl: &VariableDeclaration<'_>, ids: &mut IdGen) -> Stmt {
     let BindingPattern::BindingIdentifier(ident) = &declarator.id else {
         panic!("Only simple variable names are supported");
     };
-    let init = declarator
-        .init
-        .as_ref()
-        .expect("Variables must have an initial value");
+    let value = match &declarator.init {
+        Some(init) => Some(deal_with_expr(init, ids)),
+        None if decl.kind.is_const() => panic!("Variables must have an initial value"),
+        None => None,
+    };
 
     Stmt::Let {
         id: ids.binding(),
         name: ident.name.to_string(),
-        value: deal_with_expr(init, ids),
+        value,
     }
 }

@@ -26,6 +26,18 @@ impl Codegen {
                     .get(id)
                     .copied()
                     .unwrap_or(VarKind::Dynamic);
+                let Some(value) = value else {
+                    debug_assert_eq!(
+                        kind,
+                        VarKind::Dynamic,
+                        "Analysis must pin uninitialized '{name}' to Dynamic"
+                    );
+                    let var = builder.declare_var(types::I64);
+                    let undef = builder.ins().iconst(types::I64, TAG_UNDEFINED);
+                    builder.def_var(var, undef);
+                    self.initialize_var(name, var, VarKind::Dynamic);
+                    return;
+                };
                 let val = self.compile_expr(builder, value);
 
                 match kind {

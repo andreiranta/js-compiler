@@ -92,10 +92,14 @@ impl<'a> Analyzer<'a> {
             Stmt::Expr(expr) => {
                 self.visit_expr(expr);
             }
-            Stmt::Let { name, value, .. } => {
-                let val_node = self.visit_expr(value);
-                if let Some(&target) = self.scopes.last().unwrap().get(name.as_str()) {
-                    self.link_flow(val_node, KindNode::Var(target));
+            Stmt::Let { id, name, value } => {
+                if let Some(expr) = value {
+                    let val_node = self.visit_expr(expr);
+                    if let Some(&target) = self.scopes.last().unwrap().get(name.as_str()) {
+                        self.link_flow(val_node, KindNode::Var(target));
+                    }
+                } else {
+                    self.kinds.insert(KindNode::Var(*id), NodeKind::Dynamic);
                 }
             }
             Stmt::Block(stmts) => {

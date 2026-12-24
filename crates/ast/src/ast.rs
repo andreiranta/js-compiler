@@ -10,7 +10,7 @@ pub struct BindingId(pub usize);
 #[derive(Debug)]
 pub enum Stmt {
     Expr(Expr),
-    Let { id: BindingId, name: String, value: Expr },
+    Let { id: BindingId, name: String, value: Option<Expr> },
     Block(Vec<Stmt>),
     If {
         cond: Expr,
