@@ -17,4 +17,8 @@ class Array<T> {
     push(value: T): number {
         return __rt_array_push(this, value);
     }
+
+    pop(): T | undefined {
+        return __rt_array_pop(this);
+    }
 }

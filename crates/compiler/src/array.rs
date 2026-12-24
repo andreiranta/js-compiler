@@ -376,4 +376,22 @@ impl Codegen {
             }
         }
     }
+
+    pub(super) fn compile_array_pop(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        object: &Expr,
+    ) -> Val {
+        let obj_ev = self.compile_maybe_borrowed(builder, object, &[]);
+        let obj_dyn = self.val_to_dyn(builder, obj_ev.val);
+        let callee = self
+            .module
+            .declare_func_in_func(self.rt.array_pop_dyn_id, builder.func);
+        let call = builder.ins().call(callee, &[obj_dyn]);
+        let res = builder.inst_results(call)[0];
+        if obj_ev.owned {
+            self.emit_release(builder, obj_dyn);
+        }
+        Val::Dyn(res)
+    }
 }

@@ -290,6 +290,7 @@ pub const ARRAY_CLASS: ClassDef = ClassDef {
     }],
     methods: &[
         MethodDef::ts("push", 1, MemberType::F64, true, true),
+        MethodDef::ts("pop", 0, MemberType::Dynamic, true, false),
         MethodDef::ts("indexOf", 1, MemberType::F64, false, false),
     ],
     static_methods: &[],

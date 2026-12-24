@@ -376,6 +376,16 @@ impl<'a> Analyzer<'a> {
                     });
                     return self.fresh_temp(NodeKind::F64);
                 }
+                if name == "__rt_array_pop" {
+                    if args.len() != 1 {
+                        panic!(
+                            "Compile error: '__rt_array_pop' expects 1 argument, got {}",
+                            args.len()
+                        );
+                    }
+                    self.visit_expr(&args[0]);
+                    return self.fresh_temp(NodeKind::Dynamic);
+                }
                 if let Some(&fn_idx) = self.fn_indices.get(name.as_str()) {
                     let param_ids = self.fn_params[fn_idx].clone();
                     if args.len() == param_ids.len() {

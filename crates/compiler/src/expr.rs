@@ -333,6 +333,15 @@ impl Codegen {
             }
             return self.compile_array_push(builder, &args[0], &args[1..]);
         }
+        if name == "__rt_array_pop" {
+            if args.len() != 1 {
+                panic!(
+                    "Compile error: '__rt_array_pop' expects 1 argument, got {}",
+                    args.len()
+                );
+            }
+            return self.compile_array_pop(builder, &args[0]);
+        }
         let (func_id, param_kinds, ret_kind) = {
             let info = self
                 .funcs

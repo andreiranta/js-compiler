@@ -165,6 +165,21 @@ double rt_array_push_dyn_checked(int64_t arr_val, int64_t item) {
     return rt_array_push_dyn(arr_val, item);
 }
 
+int64_t rt_array_pop_dyn(int64_t arr_val) {
+    ObjArray *arr = expect_array(arr_val);
+    if (arr->length == 0) {
+        return TAG_UNDEFINED;
+    }
+    arr->length--;
+    if (arr->elem_kind == ARR_F64) {
+        return rt_box_number(((double *)arr->data)[arr->length]);
+    }
+    int64_t *items = (int64_t *)arr->data;
+    int64_t item = items[arr->length];
+    items[arr->length] = 0; // Ownership transfers directly to caller.
+    return item;
+}
+
 double rt_get_length(int64_t obj_val) {
     ObjArray *arr = expect_array(obj_val);
     return (double)arr->length;
