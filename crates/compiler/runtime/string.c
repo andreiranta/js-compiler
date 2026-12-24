@@ -24,7 +24,7 @@ int64_t rt_string_new(const char *bytes, uint32_t length) {
     uint64_t live = rt_track_alloc();
     (void)live;
 #ifdef DEBUG_MEM
-    printf("[alloc]   obj=%p type=%u len=%u (live=%llu)\n",
+    fprintf(stderr, "[alloc]   obj=%p type=%u len=%u (live=%llu)\n",
            (void *)str, str->header.type, length, (unsigned long long)live);
 #endif
 

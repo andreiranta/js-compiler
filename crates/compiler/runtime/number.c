@@ -18,7 +18,7 @@ int64_t rt_number_new(double value) {
     uint64_t live = rt_track_alloc();
     (void)live;
 #ifdef DEBUG_MEM
-    printf("[alloc]   obj=%p type=%u val=%.17g (live=%llu)\n",
+    fprintf(stderr, "[alloc]   obj=%p type=%u val=%.17g (live=%llu)\n",
            (void *)num, num->header.type, value, (unsigned long long)live);
 #endif
     return (int64_t)(uintptr_t)num;

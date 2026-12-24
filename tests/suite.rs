@@ -121,23 +121,23 @@ fn run_passing(
     let run_out = Command::new(&prog)
         .output()
         .map_err(|err| format!("failed to run {}: {err}", prog.display()))?;
-    if run_out.status.code() != Some(0) || !run_out.stderr.is_empty() {
+    if run_out.status.code() != Some(0) {
         return Err(format!(
-            "program failed or wrote stderr (status: {}, stderr_len: {})\nstdout:\n{}\nstderr:\n{}",
+            "program failed (status: {})\nstdout:\n{}\nstderr:\n{}",
             run_out.status,
-            run_out.stderr.len(),
             String::from_utf8_lossy(&run_out.stdout),
             String::from_utf8_lossy(&run_out.stderr)
         ));
     }
 
-    let stdout = String::from_utf8(run_out.stdout)
+    let program_out = String::from_utf8(run_out.stdout)
         .map_err(|err| format!("program stdout was not valid UTF-8: {err}"))?;
-    let mut program_out = String::new();
+    let stderr = String::from_utf8(run_out.stderr)
+        .map_err(|err| format!("program stderr was not valid UTF-8: {err}"))?;
     let mut allocs = 0usize;
     let mut frees = 0usize;
     let mut last_live = None;
-    for line in stdout.split_inclusive('\n') {
+    for line in stderr.split_inclusive('\n') {
         let is_alloc = line.starts_with("[alloc] ");
         let is_free = line.starts_with("[free] ");
         let is_memory = is_alloc
@@ -145,7 +145,9 @@ fn run_passing(
             || line.starts_with("[retain] ")
             || line.starts_with("[release] ");
         if !is_memory {
-            program_out.push_str(line);
+            if !line.trim().is_empty() {
+                return Err(format!("unexpected non-memory stderr output:\n{stderr}"));
+            }
             continue;
         }
         if is_alloc {
@@ -156,7 +158,9 @@ fn run_passing(
         }
         if is_alloc || is_free {
             let Some(live) = parse_live(line) else {
-                return Err(format!("malformed memory line: {line:?}"));
+                return Err(format!(
+                    "malformed memory line: {line:?}\nfull stderr:\n{stderr}"
+                ));
             };
             last_live = Some(live);
         }

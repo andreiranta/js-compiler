@@ -75,7 +75,7 @@ void rt_retain(int64_t val) {
     hdr->refcount++;
 
 #ifdef DEBUG_MEM
-    printf("[retain]  obj=%p type=%u rc=%u\n", (void *)hdr, hdr->type, hdr->refcount);
+    fprintf(stderr, "[retain]  obj=%p type=%u rc=%u\n", (void *)hdr, hdr->type, hdr->refcount);
 #endif
 }
 
@@ -87,7 +87,7 @@ void rt_release(int64_t val) {
     hdr->refcount--;
 
 #ifdef DEBUG_MEM
-    printf("[release] obj=%p type=%u rc=%u\n", (void *)hdr, hdr->type, hdr->refcount);
+    fprintf(stderr, "[release] obj=%p type=%u rc=%u\n", (void *)hdr, hdr->type, hdr->refcount);
 #endif
 
     if (hdr->refcount > 0) {
@@ -118,7 +118,7 @@ void rt_release(int64_t val) {
 
     live_allocs--;
 #ifdef DEBUG_MEM
-    printf("[free]    obj=%p type=%u (live=%llu)\n",
+    fprintf(stderr, "[free]    obj=%p type=%u (live=%llu)\n",
            (void *)hdr, hdr->type, (unsigned long long)live_allocs);
 #endif
     free(hdr);

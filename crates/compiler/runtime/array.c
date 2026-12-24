@@ -89,7 +89,7 @@ static ObjArray *alloc_array(uint32_t length, ArrayElemKind kind, void *data) {
     uint64_t live = rt_track_alloc();
     (void)live;
 #ifdef DEBUG_MEM
-    printf("[alloc]   obj=%p type=%u kind=%u len=%u (live=%llu)\n",
+    fprintf(stderr, "[alloc]   obj=%p type=%u kind=%u len=%u (live=%llu)\n",
            (void *)arr, (unsigned)arr->header.type, (unsigned)arr->elem_kind,
            length, (unsigned long long)live);
 #endif

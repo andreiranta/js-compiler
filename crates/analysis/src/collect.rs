@@ -241,9 +241,6 @@ impl<'a> Analyzer<'a> {
             }
             Expr::Member { object, prop } => {
                 if let Some(entry) = self.resolve_global(object.as_ref()) {
-                    if matches!(object.as_ref(), Expr::Null) {
-                        panic!("Compile error: Cannot read property '{prop}' of null");
-                    }
                     return match entry {
                         GlobalEntry::GlobalThis => {
                             let target = classes::lookup_global(prop).unwrap_or_else(|| {
@@ -274,6 +271,9 @@ impl<'a> Analyzer<'a> {
                         }
                     };
                 }
+                if matches!(object.as_ref(), Expr::Null) {
+                    panic!("Compile error: Cannot read property '{prop}' of null");
+                }
                 let (_class, prop_def) = classes::find_prop(prop).unwrap_or_else(|| {
                     panic!("Compile error: Unsupported property '{prop}'")
                 });
@@ -288,9 +288,6 @@ impl<'a> Analyzer<'a> {
                 args,
             } => {
                 if let Some(entry) = self.resolve_global(object.as_ref()) {
-                    if matches!(object.as_ref(), Expr::Null) {
-                        panic!("Compile error: Cannot call method '{method}' on null");
-                    }
                     return match entry {
                         GlobalEntry::GlobalThis => {
                             if classes::lookup_global(method).is_some() {
@@ -330,6 +327,9 @@ impl<'a> Analyzer<'a> {
                             );
                         }
                     };
+                }
+                if matches!(object.as_ref(), Expr::Null) {
+                    panic!("Compile error: Cannot call method '{method}' on null");
                 }
                 let (_class, method_def) = classes::find_method(method).unwrap_or_else(|| {
                     panic!("Compile error: Unsupported method '{method}'")
