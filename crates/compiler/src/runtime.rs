@@ -44,6 +44,7 @@ pub(super) struct RuntimeFuncs {
     pub(super) array_push_dyn_id: FuncId,
     pub(super) array_push_dyn_checked_id: FuncId,
     pub(super) array_pop_dyn_id: FuncId,
+    pub(super) array_shift_dyn_id: FuncId,
     pub(super) get_length_id: FuncId,
     pub(super) array_get_dyn_id: FuncId,
     pub(super) array_set_dyn_id: FuncId,
@@ -192,6 +193,13 @@ impl RuntimeFuncs {
             .declare_function("rt_array_pop_dyn", Linkage::Import, &pop_dyn_sig)
             .unwrap();
 
+        let mut shift_dyn_sig = module.make_signature();
+        shift_dyn_sig.params.push(AbiParam::new(types::I64));
+        shift_dyn_sig.returns.push(AbiParam::new(types::I64));
+        let array_shift_dyn_id = module
+            .declare_function("rt_array_shift_dyn", Linkage::Import, &shift_dyn_sig)
+            .unwrap();
+
         let mut get_len_sig = module.make_signature();
         get_len_sig.params.push(AbiParam::new(types::I64));
         get_len_sig.returns.push(AbiParam::new(types::F64));
@@ -254,6 +262,7 @@ impl RuntimeFuncs {
             array_push_dyn_id,
             array_push_dyn_checked_id,
             array_pop_dyn_id,
+            array_shift_dyn_id,
             get_length_id,
             array_get_dyn_id,
             array_set_dyn_id,

@@ -394,4 +394,22 @@ impl Codegen {
         }
         Val::Dyn(res)
     }
+
+    pub(super) fn compile_array_shift(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        object: &Expr,
+    ) -> Val {
+        let obj_ev = self.compile_maybe_borrowed(builder, object, &[]);
+        let obj_dyn = self.val_to_dyn(builder, obj_ev.val);
+        let callee = self
+            .module
+            .declare_func_in_func(self.rt.array_shift_dyn_id, builder.func);
+        let call = builder.ins().call(callee, &[obj_dyn]);
+        let res = builder.inst_results(call)[0];
+        if obj_ev.owned {
+            self.emit_release(builder, obj_dyn);
+        }
+        Val::Dyn(res)
+    }
 }

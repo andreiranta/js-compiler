@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <string.h>
 
 static ObjArray *expect_array(int64_t val) {
     if (!rt_is_object_ptr(val)) {
@@ -178,6 +179,30 @@ int64_t rt_array_pop_dyn(int64_t arr_val) {
     int64_t item = items[arr->length];
     items[arr->length] = 0; // Ownership transfers directly to caller.
     return item;
+}
+
+int64_t rt_array_shift_dyn(int64_t arr_val) {
+    ObjArray *arr = expect_array(arr_val);
+    if (arr->length == 0) {
+        return TAG_UNDEFINED;
+    }
+    if (arr->elem_kind == ARR_F64) {
+        double *items = (double *)arr->data;
+        double first = items[0];
+        arr->length--;
+        if (arr->length > 0) {
+            memmove(items, items + 1, (size_t)arr->length * sizeof(double));
+        }
+        return rt_box_number(first);
+    }
+    int64_t *items = (int64_t *)arr->data;
+    int64_t first = items[0];
+    arr->length--;
+    if (arr->length > 0) {
+        memmove(items, items + 1, (size_t)arr->length * sizeof(int64_t));
+    }
+    items[arr->length] = 0; // Ownership transfers directly to caller.
+    return first;
 }
 
 double rt_get_length(int64_t obj_val) {

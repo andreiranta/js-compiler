@@ -21,4 +21,8 @@ class Array<T> {
     pop(): T | undefined {
         return __rt_array_pop(this);
     }
+
+    shift(): T | undefined {
+        return __rt_array_shift(this);
+    }
 }

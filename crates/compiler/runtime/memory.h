@@ -83,6 +83,7 @@ double   rt_array_push_f64(int64_t arr_val, double item);
 double   rt_array_push_dyn(int64_t arr_val, int64_t item);
 double   rt_array_push_dyn_checked(int64_t arr_val, int64_t item);
 int64_t  rt_array_pop_dyn(int64_t arr_val);
+int64_t  rt_array_shift_dyn(int64_t arr_val);
 double   rt_get_length(int64_t obj_val);
 int64_t  rt_array_get_dyn(int64_t arr_val, int64_t idx_val);
 void     rt_array_set_dyn(int64_t arr_val, int64_t idx_val, int64_t item_val);
