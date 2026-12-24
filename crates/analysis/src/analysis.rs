@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use ast::{ArraySiteId, BindingId, Stmt};
 use types::{Constraint, KindNode, NodeKind};
 pub use classes::{
-    ARRAY_CLASS, BuiltinClass, CONSOLE_CLASS, ClassDef, GlobalEntry, MemberType, MethodDef,
+    ARRAY_CLASS, BuiltinClass, CONSOLE_CLASS, ClassDef, GlobalConst, GlobalEntry, MemberType, MethodDef,
     MethodId, MethodKind, PropDef, PropId, STRING_CLASS, TS_SPECS, TsSpec, class_for_kind,
     find_method, find_prop, lookup_class, lookup_global, mangle_ts_method, resolve_global_expr,
 };

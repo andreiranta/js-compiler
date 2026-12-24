@@ -148,7 +148,7 @@ impl<'a> Analyzer<'a> {
     fn visit_expr(&mut self, expr: &'a Expr) -> KindNode {
         match expr {
             Expr::Int(_) | Expr::Float(_) => self.fresh_temp(NodeKind::F64),
-            Expr::Bool(_) | Expr::Str(_) => self.fresh_temp(NodeKind::Dynamic),
+            Expr::Bool(_) | Expr::Null | Expr::Str(_) => self.fresh_temp(NodeKind::Dynamic),
             Expr::Not(inner) => {
                 self.visit_expr(inner.as_ref());
                 self.fresh_temp(NodeKind::Dynamic)
@@ -156,8 +156,13 @@ impl<'a> Analyzer<'a> {
             Expr::Ident(name) => {
                 if let Some(target) = self.resolve(name) {
                     KindNode::Var(target)
-                } else if classes::lookup_global(name).is_some() {
-                    panic!("Compile error: '{name}' cannot be used as a value yet");
+                } else if let Some(entry) = classes::lookup_global(name) {
+                    match entry {
+                        GlobalEntry::Const(c) => self.fresh_temp(c.node_kind()),
+                        GlobalEntry::GlobalThis | GlobalEntry::Namespace(_) => {
+                            panic!("Compile error: '{name}' cannot be used as a value yet");
+                        }
+                    }
                 } else {
                     panic!("Compile error: Undefined variable '{name}'");
                 }
@@ -232,7 +237,10 @@ impl<'a> Analyzer<'a> {
             }
             Expr::Member { object, prop } => {
                 if let Some(entry) = self.resolve_global(object.as_ref()) {
-                    match entry {
+                    if matches!(object.as_ref(), Expr::Null) {
+                        panic!("Compile error: Cannot read property '{prop}' of null");
+                    }
+                    return match entry {
                         GlobalEntry::GlobalThis => {
                             let target = classes::lookup_global(prop).unwrap_or_else(|| {
                                 panic!(
@@ -240,6 +248,7 @@ impl<'a> Analyzer<'a> {
                                 )
                             });
                             match target {
+                                GlobalEntry::Const(c) => self.fresh_temp(c.node_kind()),
                                 GlobalEntry::GlobalThis | GlobalEntry::Namespace(_) => {
                                     panic!(
                                         "Compile error: 'globalThis.{prop}' cannot be used as a value yet"
@@ -253,7 +262,13 @@ impl<'a> Analyzer<'a> {
                                 class.name
                             );
                         }
-                    }
+                        GlobalEntry::Const(c) => {
+                            panic!(
+                                "Compile error: Cannot read property '{prop}' of {}",
+                                c.name()
+                            );
+                        }
+                    };
                 }
                 let (_class, prop_def) = classes::find_prop(prop).unwrap_or_else(|| {
                     panic!("Compile error: Unsupported property '{prop}'")
@@ -269,6 +284,9 @@ impl<'a> Analyzer<'a> {
                 args,
             } => {
                 if let Some(entry) = self.resolve_global(object.as_ref()) {
+                    if matches!(object.as_ref(), Expr::Null) {
+                        panic!("Compile error: Cannot call method '{method}' on null");
+                    }
                     return match entry {
                         GlobalEntry::GlobalThis => {
                             if classes::lookup_global(method).is_some() {
@@ -300,6 +318,12 @@ impl<'a> Analyzer<'a> {
                                 self.visit_expr(arg);
                             }
                             self.fresh_temp(method_def.ret.to_node_kind())
+                        }
+                        GlobalEntry::Const(c) => {
+                            panic!(
+                                "Compile error: Cannot call method '{method}' on {}",
+                                c.name()
+                            );
                         }
                     };
                 }

@@ -16,6 +16,8 @@ pub(super) const TAG_BOOL: i64 = 0x03;
 pub(super) const OBJ_STRING: u16 = 2;
 pub(super) const ARR_LEN_OFFSET: i32 = 8;
 pub(super) const ARR_DATA_OFFSET: i32 = 24;
+pub(super) const TAG_UNDEFINED: i64 = 0x05;
+pub(super) const TAG_NULL: i64 = 0x07;
 
 pub(super) struct RuntimeFuncs {
     pub(super) console_log_id: FuncId,

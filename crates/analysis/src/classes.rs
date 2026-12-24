@@ -3,10 +3,30 @@ use ast::Expr;
 use super::VarKind;
 use super::types::NodeKind;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalConst {
+    Undefined,
+}
+
+impl GlobalConst {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Undefined => "undefined",
+        }
+    }
+
+    pub(super) const fn node_kind(self) -> NodeKind {
+        match self {
+            Self::Undefined => NodeKind::Dynamic,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum GlobalEntry {
     GlobalThis,
     Namespace(&'static ClassDef),
+    Const(GlobalConst),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +146,7 @@ pub fn lookup_global(name: &str) -> Option<GlobalEntry> {
     match name {
         "globalThis" => Some(GlobalEntry::GlobalThis),
         "console" => Some(GlobalEntry::Namespace(&CONSOLE_CLASS)),
+        "undefined" => Some(GlobalEntry::Const(GlobalConst::Undefined)),
         _ => None,
     }
 }

@@ -24,6 +24,8 @@ mod string;
 
 use runtime::RuntimeFuncs;
 
+use crate::runtime::TAG_UNDEFINED;
+
 pub fn compile_to_binary(stmts: &[Stmt], output_path: &str, keep_obj: bool, debug_memory: bool) {
     let mut codegen = Codegen::new();
     codegen.compile_main(stmts);
@@ -196,11 +198,10 @@ impl Codegen {
         if !self.block_terminated {
             self.release_scopes_down_to(&mut builder, 0);
             let default_ret = match ret_kind {
-                // Unreachable fallback when all branches already returned
+                // `Dynamic` can be reached on implicit fallthrough; array arms stay unreachable (0).
                 VarKind::F64 => builder.ins().f64const(0.0),
-                VarKind::ArrF64 | VarKind::ArrDyn | VarKind::Dynamic => {
-                    builder.ins().iconst(types::I64, 0)
-                }
+                VarKind::Dynamic => builder.ins().iconst(types::I64, TAG_UNDEFINED),
+                VarKind::ArrF64 | VarKind::ArrDyn => builder.ins().iconst(types::I64, 0),
             };
             builder.ins().return_(&[default_ret]);
         }

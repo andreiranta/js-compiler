@@ -28,7 +28,7 @@ impl ExprVal {
 // (or inspect capture sets).
 fn expr_mutates_var(expr: &Expr, target: &str) -> bool {
     match expr {
-        Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Ident(_) => false,
+        Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Ident(_) | Expr::Null => false,
         Expr::Not(inner) => expr_mutates_var(inner, target),
         Expr::Assign { name, value } => name == target || expr_mutates_var(value, target),
         Expr::Update { name, .. } => name == target,

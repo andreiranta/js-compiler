@@ -10,6 +10,7 @@ pub(super) fn deal_with_expr(expr: &Expression, ids: &mut IdGen) -> Expr {
     match expr {
         Expression::NumericLiteral(lit) => number::numeric_literal(lit),
         Expression::BooleanLiteral(lit) => bool::boolean_literal(lit),
+        Expression::NullLiteral(_) => Expr::Null,
         Expression::UnaryExpression(unary) => match unary.operator {
             UnaryOperator::UnaryNegation => number::unary_negation(unary, ids),
             UnaryOperator::LogicalNot => bool::logical_not(unary, ids),

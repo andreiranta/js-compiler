@@ -42,6 +42,7 @@ pub enum Expr {
     Int(i32),
     Float(f64),
     Bool(bool),
+    Null,
     Str(String),
     Ident(String),
     Not(Box<Expr>),

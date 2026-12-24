@@ -26,8 +26,17 @@ int rt_is_object_ptr(int64_t val) {
 
 double rt_to_double(int64_t val) {
     if ((val & 1) == 1) {
-        if ((uint8_t)(val & TAG_MASK) == TAG_I32) {
+        uint8_t tag = (uint8_t)(val & TAG_MASK);
+        if (tag == TAG_I32) {
             return (double)(int32_t)((uint64_t)val >> 32);
+        }
+        if (tag == TAG_UNDEFINED) {
+            fprintf(stderr, "TypeError: expected number, got undefined\n");
+            exit(1);
+        }
+        if (tag == TAG_NULL) {
+            fprintf(stderr, "TypeError: expected number, got null\n");
+            exit(1);
         }
         fprintf(stderr, "TypeError: expected number\n");
         exit(1);
@@ -49,8 +58,8 @@ uint64_t rt_track_alloc(void) {
 }
 
 static int is_heap_object(int64_t val) {
-    // val == 0 guards the temporary placeholder returned by console.log()
-    // (bit 0 == 1) means inline primitive (i32, bool, etc.)
+    // val == 0 guards uninitialized slots
+    // (bit 0 == 1) covers all inline primitives (i32, bool, undefined, null).
     if (!rt_is_object_ptr(val)) {
         return 0;
     }
@@ -117,7 +126,8 @@ void rt_release(int64_t val) {
 
 int8_t rt_is_truthy_obj(int64_t val) {
     if (val == 0) {
-        return 0;
+        fprintf(stderr, "Fatal: uninitialized dynamic value\n");
+        exit(1);
     }
     ObjHeader *hdr = (ObjHeader *)(uintptr_t)val;
     switch (hdr->type) {

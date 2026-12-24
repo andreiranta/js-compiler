@@ -125,7 +125,14 @@ int64_t rt_array_new_dyn(uint32_t length) {
 }
 
 int64_t rt_array_new_undef(double length) {
-    return rt_array_new_dyn(check_array_length(length));
+    uint32_t len = check_array_length(length);
+    int64_t arr_val = rt_array_new_dyn(len);
+    ObjArray *arr = (ObjArray *)(uintptr_t)arr_val;
+    int64_t *items = (int64_t *)arr->data;
+    for (uint32_t i = 0; i < len; i++) {
+        items[i] = TAG_UNDEFINED;
+    }
+    return arr_val;
 }
 
 int64_t rt_array_new_undef_dyn(int64_t len_val) {

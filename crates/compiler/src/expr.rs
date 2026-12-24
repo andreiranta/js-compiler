@@ -3,10 +3,11 @@ use cranelift_frontend::FunctionBuilder;
 use cranelift_module::Module;
 
 use analysis::{
-    BuiltinClass, ClassDef, GlobalEntry, MemberType, MethodDef, MethodId, MethodKind, PropId,
-    TsSpec, VarKind, find_method, find_prop, lookup_global, mangle_ts_method, resolve_global_expr,
+    BuiltinClass, ClassDef, GlobalConst, GlobalEntry, MemberType, MethodDef, MethodId, MethodKind, PropId, TsSpec, VarKind, find_method, find_prop, lookup_global, mangle_ts_method, resolve_global_expr,
 };
 use ast::{BinOp, Expr, LogicalOp};
+
+use super::runtime::{TAG_NULL, TAG_UNDEFINED};
 
 use super::Codegen;
 use super::number::{emit_f64_cmp, emit_f64_truthy};
@@ -31,12 +32,13 @@ impl Codegen {
         prop: &str,
     ) -> Val {
         if let Some(entry) = self.resolve_global(object) {
-            match entry {
+            return match entry {
                 GlobalEntry::GlobalThis => {
                     let target = lookup_global(prop).unwrap_or_else(|| {
                         panic!("Compile error: Property '{prop}' does not exist on 'globalThis'")
                     });
                     match target {
+                        GlobalEntry::Const(c) => self.compile_global_const(builder, c),
                         GlobalEntry::GlobalThis | GlobalEntry::Namespace(_) => {
                             panic!(
                                 "Compile error: 'globalThis.{prop}' cannot be used as a value yet"
@@ -50,7 +52,13 @@ impl Codegen {
                         class.name
                     );
                 }
-            }
+                GlobalEntry::Const(c) => {
+                    panic!(
+                        "Compile error: Cannot read property '{prop}' of {}",
+                        c.name()
+                    );
+                }
+            };
         }
         let (_class, prop_def) = find_prop(prop).unwrap_or_else(|| {
             panic!("Compile error: Unsupported property '{prop}'")
@@ -101,6 +109,12 @@ impl Codegen {
                             )
                         }
                     }
+                }
+                GlobalEntry::Const(c) => {
+                    panic!(
+                        "Compile error: Cannot call method '{method}' on {}",
+                        c.name()
+                    );
                 }
             };
         }
@@ -195,6 +209,7 @@ impl Codegen {
             Expr::Int(n) => Val::F64(builder.ins().f64const(*n as f64)),
             Expr::Float(n) => Val::F64(builder.ins().f64const(*n)),
             Expr::Bool(b) => self.compile_bool(builder, *b),
+            Expr::Null => Val::Dyn(builder.ins().iconst(types::I64, TAG_NULL)),
             Expr::Not(inner) => self.compile_not(builder, inner),
             Expr::Str(text) => Val::Dyn(self.emit_static_string(builder, text)),
             Expr::Ident(name) => self.compile_ident(builder, name),
@@ -220,7 +235,23 @@ impl Codegen {
         }
     }
 
+    fn compile_global_const(&self, builder: &mut FunctionBuilder, c: GlobalConst) -> Val {
+        match c {
+            GlobalConst::Undefined => Val::Dyn(builder.ins().iconst(types::I64, TAG_UNDEFINED)),
+        }
+    }
+
     fn compile_ident(&mut self, builder: &mut FunctionBuilder, name: &str) -> Val {
+        if !self.has_var(name) {
+            if let Some(entry) = lookup_global(name) {
+                return match entry {
+                    GlobalEntry::Const(c) => self.compile_global_const(builder, c),
+                    GlobalEntry::GlobalThis | GlobalEntry::Namespace(_) => {
+                        panic!("Compile error: '{name}' cannot be used as a value yet")
+                    }
+                };
+            }
+        }
         let (var, kind) = self.resolve_var(name);
         let val = builder.use_var(var);
         match kind {

@@ -6,6 +6,7 @@ use ast::Expr;
 
 use super::Codegen;
 use super::expr::Val;
+use super::runtime::TAG_UNDEFINED;
 
 impl Codegen {
     pub(super) fn compile_console_log(
@@ -63,6 +64,6 @@ impl Codegen {
             }
         }
 
-        Val::Dyn(builder.ins().iconst(types::I64, 0))
+        Val::Dyn(builder.ins().iconst(types::I64, TAG_UNDEFINED))
     }
 }

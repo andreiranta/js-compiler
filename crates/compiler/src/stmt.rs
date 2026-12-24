@@ -4,6 +4,8 @@ use cranelift_frontend::FunctionBuilder;
 use analysis::VarKind;
 use ast::Stmt;
 
+use crate::runtime::TAG_UNDEFINED;
+
 use super::Codegen;
 use super::expr::Val;
 
@@ -248,7 +250,7 @@ impl Codegen {
                         let val = self.compile_expr(builder, e);
                         self.val_to_dyn(builder, val)
                     }
-                    (None, VarKind::Dynamic) => builder.ins().iconst(types::I64, 0),
+                    (None, VarKind::Dynamic) => builder.ins().iconst(types::I64, TAG_UNDEFINED),
                     (None, _) => {
                         unreachable!("Analysis cannot infer non-Dynamic return with bare `return;`")
                     }

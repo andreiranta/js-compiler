@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include "memory.h"
 #include "tags.h"
 
@@ -24,8 +25,8 @@ static void write_f64(double v) {
 static void write_value(int64_t value) {
     // guard temporary 0 placeholder returned by console.log()
     if (value == 0) {
-        fputs("undefined", stdout);
-        return;
+        fprintf(stderr, "Fatal: uninitialized dynamic value\n");
+        exit(1);
     }
 
     int passMode = (value & 1);
@@ -41,6 +42,12 @@ static void write_value(int64_t value) {
                 fputs((value >> 32) ? "true" : "false", stdout);
                 break;
             }
+            case TAG_UNDEFINED:
+                fputs("undefined", stdout);
+                break;
+            case TAG_NULL:
+                fputs("null", stdout);
+                break;
             default:
                 fputs("Unknown type tag", stdout);
                 break;
