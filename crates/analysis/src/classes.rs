@@ -297,13 +297,18 @@ pub const ARRAY_CLASS: ClassDef = ClassDef {
     static_methods: &[],
 };
 
-// Kept empty until `VarKind::Str` exists so `find_prop("length")` stays unambiguous.
-// Runtime `rt.get_length_id` still handles strings dynamically via `PropId::Length`.
 pub const STRING_CLASS: ClassDef = ClassDef {
     kind: BuiltinClass::String,
     name: "String",
-    props: &[],
-    methods: &[],
+    props: &[PropDef {
+        id: PropId::Length,
+        name: "length",
+        ret: MemberType::F64,
+    }],
+    methods: &[
+        MethodDef::ts("charCodeAt", 1, MemberType::F64, false, false),
+        MethodDef::ts("slice", 2, MemberType::Dynamic, false, false),
+    ],
     static_methods: &[],
 };
 

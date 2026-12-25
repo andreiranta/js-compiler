@@ -26,6 +26,7 @@ pub(super) struct RuntimeFuncs {
     pub(super) release_id: FuncId,
     pub(super) is_truthy_obj_id: FuncId,
     pub(super) box_number_id: FuncId,
+    pub(super) to_double_id: FuncId,
     pub(super) add_num_id: FuncId,
     pub(super) sub_num_id: FuncId,
     pub(super) mul_num_id: FuncId,
@@ -50,6 +51,10 @@ pub(super) struct RuntimeFuncs {
     pub(super) array_set_dyn_id: FuncId,
     pub(super) bounds_error_id: FuncId,
     pub(super) check_index_dyn_id: FuncId,
+    pub(super) string_concat_id: FuncId,
+    pub(super) string_slice_id: FuncId,
+    pub(super) string_char_code_at_id: FuncId,
+    pub(super) string_from_char_code_id: FuncId,
 }
 
 impl RuntimeFuncs {
@@ -81,6 +86,13 @@ impl RuntimeFuncs {
         box_number_sig.returns.push(AbiParam::new(types::I64));
         let box_number_id = module
             .declare_function("rt_box_number", Linkage::Import, &box_number_sig)
+            .unwrap();
+
+        let mut to_double_sig = module.make_signature();
+        to_double_sig.params.push(AbiParam::new(types::I64));
+        to_double_sig.returns.push(AbiParam::new(types::F64));
+        let to_double_id = module
+            .declare_function("rt_to_double", Linkage::Import, &to_double_sig)
             .unwrap();
 
         let mut bin_num_sig = module.make_signature();
@@ -238,6 +250,42 @@ impl RuntimeFuncs {
             .declare_function("rt_check_index_dyn", Linkage::Import, &check_idx_dyn_sig)
             .unwrap();
 
+        let mut str_concat_sig = module.make_signature();
+        str_concat_sig.params.push(AbiParam::new(types::I64));
+        str_concat_sig.params.push(AbiParam::new(types::I64));
+        str_concat_sig.returns.push(AbiParam::new(types::I64));
+        let string_concat_id = module
+            .declare_function("rt_string_concat", Linkage::Import, &str_concat_sig)
+            .unwrap();
+
+        let mut str_slice_sig = module.make_signature();
+        str_slice_sig.params.push(AbiParam::new(types::I64));
+        str_slice_sig.params.push(AbiParam::new(types::F64));
+        str_slice_sig.params.push(AbiParam::new(types::F64));
+        str_slice_sig.returns.push(AbiParam::new(types::I64));
+        let string_slice_id = module
+            .declare_function("rt_string_slice", Linkage::Import, &str_slice_sig)
+            .unwrap();
+
+        let mut str_char_code_sig = module.make_signature();
+        str_char_code_sig.params.push(AbiParam::new(types::I64));
+        str_char_code_sig.params.push(AbiParam::new(types::F64));
+        str_char_code_sig.returns.push(AbiParam::new(types::F64));
+        let string_char_code_at_id = module
+            .declare_function("rt_string_char_code_at", Linkage::Import, &str_char_code_sig)
+            .unwrap();
+
+        let mut str_from_char_code_sig = module.make_signature();
+        str_from_char_code_sig.params.push(AbiParam::new(types::F64));
+        str_from_char_code_sig.returns.push(AbiParam::new(types::I64));
+        let string_from_char_code_id = module
+            .declare_function(
+                "rt_string_from_char_code",
+                Linkage::Import,
+                &str_from_char_code_sig,
+            )
+            .unwrap();
+
         Self {
             console_log_id,
             print_f64_id,
@@ -245,6 +293,7 @@ impl RuntimeFuncs {
             release_id,
             is_truthy_obj_id,
             box_number_id,
+            to_double_id,
             add_num_id,
             sub_num_id,
             mul_num_id,
@@ -268,6 +317,10 @@ impl RuntimeFuncs {
             array_set_dyn_id,
             bounds_error_id,
             check_index_dyn_id,
+            string_concat_id,
+            string_slice_id,
+            string_char_code_at_id,
+            string_from_char_code_id,
         }
     }
 }

@@ -14,6 +14,7 @@ use super::{IdGen, stmt};
 const TS_SPEC_SUFFIXES: &[&str] = &["f64", "f64_dyn", "dyn", "any"];
 const STDLIB_FILES: &[(&str, &str)] = &[
     ("stdlib/array.ts", include_str!("../../../stdlib/array.ts")),
+    ("stdlib/string.ts", include_str!("../../../stdlib/string.ts")),
 ];
 
 pub(super) fn parse_stdlib(ids: &mut IdGen) -> Vec<Stmt> {

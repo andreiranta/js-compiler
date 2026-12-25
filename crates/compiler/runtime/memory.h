@@ -62,6 +62,10 @@ double rt_to_double(int64_t val);
 uint64_t rt_track_alloc(void);
 
 int64_t rt_string_new(const uint16_t *units, uint32_t length);
+int64_t rt_string_concat(int64_t a_val, int64_t b_val);
+int64_t rt_string_slice(int64_t str_val, double start, double end);
+double rt_string_char_code_at(int64_t str_val, double idx);
+int64_t rt_string_from_char_code(double code);
 
 int64_t rt_number_new(double value);
 int64_t rt_box_number(double value);

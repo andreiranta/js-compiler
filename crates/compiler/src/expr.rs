@@ -351,6 +351,42 @@ impl Codegen {
             }
             return self.compile_array_shift(builder, &args[0]);
         }
+        if name == "__rt_string_concat" {
+            if args.len() != 2 {
+                panic!(
+                    "Compile error: '__rt_string_concat' expects 2 arguments, got {}",
+                    args.len()
+                );
+            }
+            return self.compile_string_concat(builder, &args[0], &args[1]);
+        }
+        if name == "__rt_string_slice" {
+            if args.len() != 3 {
+                panic!(
+                    "Compile error: '__rt_string_slice' expects 3 arguments, got {}",
+                    args.len()
+                );
+            }
+            return self.compile_string_slice(builder, &args[0], &args[1], &args[2]);
+        }
+        if name == "__rt_string_char_code_at" {
+            if args.len() != 2 {
+                panic!(
+                    "Compile error: '__rt_string_char_code_at' expects 2 arguments, got {}",
+                    args.len()
+                );
+            }
+            return self.compile_string_char_code_at(builder, &args[0], &args[1]);
+        }
+        if name == "__rt_string_from_char_code" {
+            if args.len() != 1 {
+                panic!(
+                    "Compile error: '__rt_string_from_char_code' expects 1 argument, got {}",
+                    args.len()
+                );
+            }
+            return self.compile_string_from_char_code(builder, &args[0]);
+        }
         let (func_id, param_kinds, ret_kind) = {
             let info = self
                 .funcs

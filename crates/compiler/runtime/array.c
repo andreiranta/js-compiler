@@ -206,6 +206,12 @@ int64_t rt_array_shift_dyn(int64_t arr_val) {
 }
 
 double rt_get_length(int64_t obj_val) {
+    if (rt_is_object_ptr(obj_val)) {
+        ObjHeader *hdr = (ObjHeader *)(uintptr_t)obj_val;
+        if (hdr->type == OBJ_STRING) {
+            return (double)((ObjString *)hdr)->length;
+        }
+    }
     ObjArray *arr = expect_array(obj_val);
     return (double)arr->length;
 }
