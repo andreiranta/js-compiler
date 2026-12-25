@@ -4,8 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-int64_t rt_string_new(const char *bytes, uint32_t length) {
-    ObjString *str = (ObjString *)malloc(sizeof(ObjString) + (size_t)length + 1);
+int64_t rt_string_new(const uint16_t *units, uint32_t length) {
+    ObjString *str = (ObjString *)malloc(
+        sizeof(ObjString) + ((size_t)length + 1) * sizeof(uint16_t)
+    );
     if (!str) {
         fprintf(stderr, "Fatal: out of memory\n");
         exit(1);
@@ -17,9 +19,9 @@ int64_t rt_string_new(const char *bytes, uint32_t length) {
     str->length = length;
     str->reserved = 0;
     if (length > 0) {
-        memcpy(str->data, bytes, length);
+        memcpy(str->data, units, (size_t)length * sizeof(uint16_t));
     }
-    str->data[length] = '\0';
+    str->data[length] = 0;
 
     uint64_t live = rt_track_alloc();
     (void)live;

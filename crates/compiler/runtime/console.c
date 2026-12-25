@@ -7,6 +7,47 @@
 #include "memory.h"
 #include "tags.h"
 
+static void print_utf16(const uint16_t *units, uint32_t length) {
+    for (uint32_t i = 0; i < length; i++) {
+        uint32_t c = units[i];
+        uint8_t buf[4];
+        size_t n;
+
+        if (c < 0x80) {
+            buf[0] = (uint8_t)c;
+            n = 1;
+        } else if (c < 0x800) {
+            buf[0] = (uint8_t)(0xC0 | (c >> 6));
+            buf[1] = (uint8_t)(0x80 | (c & 0x3F));
+            n = 2;
+        } else if (c >= 0xD800 && c <= 0xDBFF) {
+            if (i + 1 < length && units[i + 1] >= 0xDC00 && units[i + 1] <= 0xDFFF) {
+                uint32_t low = units[++i];
+                uint32_t cp = 0x10000 + (((c - 0xD800) << 10) | (low - 0xDC00));
+                buf[0] = (uint8_t)(0xF0 | (cp >> 18));
+                buf[1] = (uint8_t)(0x80 | ((cp >> 12) & 0x3F));
+                buf[2] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F));
+                buf[3] = (uint8_t)(0x80 | (cp & 0x3F));
+                n = 4;
+            } else {
+                // Lone high surrogate -> U+FFFD
+                buf[0] = 0xEF; buf[1] = 0xBF; buf[2] = 0xBD;
+                n = 3;
+            }
+        } else if (c >= 0xDC00 && c <= 0xDFFF) {
+            // Lone low surrogate -> U+FFFD
+            buf[0] = 0xEF; buf[1] = 0xBF; buf[2] = 0xBD;
+            n = 3;
+        } else {
+            buf[0] = (uint8_t)(0xE0 | (c >> 12));
+            buf[1] = (uint8_t)(0x80 | ((c >> 6) & 0x3F));
+            buf[2] = (uint8_t)(0x80 | (c & 0x3F));
+            n = 3;
+        }
+        fwrite(buf, 1, n, stdout);
+    }
+}
+
 // Internal writers used by both single- and multi-arg console.log calls.
 // These will back the built-in `console.log` function implementation once
 // read-only builtin objects and methods are in place.
@@ -64,7 +105,7 @@ static void write_value(int64_t value) {
             }
             case OBJ_STRING: {
                 ObjString *str = (ObjString *)hdr;
-                fwrite(str->data, 1, str->length, stdout);
+                print_utf16(str->data, str->length);
                 break;
             }
             case OBJ_ARRAY: {

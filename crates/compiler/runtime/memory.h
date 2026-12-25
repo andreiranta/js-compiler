@@ -30,9 +30,9 @@ typedef struct {
 // string
 typedef struct {
     ObjHeader header;
-    uint32_t length;   // Byte length (excluding trailing '\0')
+    uint32_t length;   // UTF-16 code units (excluding trailing 0x0000)
     uint32_t reserved; // Keeps data[] 8-byte aligned at offset 16
-    char data[];       // UTF-8 bytes + '\0'
+    uint16_t data[];   // UTF-16 code units + 0x0000 terminator
 } ObjString;
 
 // heap number (f64)
@@ -61,7 +61,7 @@ int rt_is_object_ptr(int64_t val);
 double rt_to_double(int64_t val);
 uint64_t rt_track_alloc(void);
 
-int64_t rt_string_new(const char *bytes, uint32_t length);
+int64_t rt_string_new(const uint16_t *units, uint32_t length);
 
 int64_t rt_number_new(double value);
 int64_t rt_box_number(double value);

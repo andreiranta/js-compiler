@@ -177,7 +177,7 @@ int8_t rt_strict_eq(int64_t lhs, int64_t rhs) {
         return rt_to_double(lhs) == rt_to_double(rhs) ? 1 : 0;
     }
 
-    // Strings compare by byte length and UTF-8 bytes (handles embedded '\0')
+    // Strings compare by UTF-16 code-unit length and code units (handles embedded 0x0000)
     if (rt_is_object_ptr(lhs) && rt_is_object_ptr(rhs)) {
         ObjHeader *lhdr = (ObjHeader *)(uintptr_t)lhs;
         ObjHeader *rhdr = (ObjHeader *)(uintptr_t)rhs;
@@ -190,7 +190,8 @@ int8_t rt_strict_eq(int64_t lhs, int64_t rhs) {
             if (ls->length == 0) {
                 return 1;
             }
-            return memcmp(ls->data, rs->data, ls->length) == 0 ? 1 : 0;
+            return memcmp(ls->data, rs->data,
+                          (size_t)ls->length * sizeof(uint16_t)) == 0 ? 1 : 0;
         }
     }
 
