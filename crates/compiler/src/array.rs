@@ -356,6 +356,7 @@ impl Codegen {
                     .declare_func_in_func(self.rt.array_push_dyn_id, builder.func);
                 let call = builder.ins().call(callee, &[arr_ptr, item_dyn]);
                 let new_len = builder.inst_results(call)[0];
+                self.emit_release(builder, item_dyn);
                 if obj_ev.owned {
                     self.emit_release(builder, arr_ptr);
                 }
@@ -369,6 +370,7 @@ impl Codegen {
                     .declare_func_in_func(self.rt.array_push_dyn_checked_id, builder.func);
                 let call = builder.ins().call(callee, &[obj_dyn, item_dyn]);
                 let new_len = builder.inst_results(call)[0];
+                self.emit_release(builder, item_dyn);
                 if obj_ev.owned {
                     self.emit_release(builder, obj_dyn);
                 }

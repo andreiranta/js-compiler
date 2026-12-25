@@ -150,7 +150,8 @@ double rt_array_push_f64(int64_t arr_val, double item) {
 double rt_array_push_dyn(int64_t arr_val, int64_t item) {
     ObjArray *arr = (ObjArray *)(uintptr_t)arr_val;
     ensure_array_capacity(arr, sizeof(int64_t));
-    // Takes ownership of `item` directly (no extra retain).
+    // Borrows `item` and retains it for the array.
+    rt_retain(item);
     ((int64_t *)arr->data)[arr->length++] = item;
     return (double)arr->length;
 }
@@ -160,7 +161,6 @@ double rt_array_push_dyn_checked(int64_t arr_val, int64_t item) {
     if (arr->elem_kind == ARR_F64) {
         double v = rt_to_double(item);
         double new_len = rt_array_push_f64(arr_val, v);
-        rt_release(item);
         return new_len;
     }
     return rt_array_push_dyn(arr_val, item);
